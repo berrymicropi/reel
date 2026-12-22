@@ -218,7 +218,7 @@
       var it = Data.get(a.itemId || a.id);
       return '<div class="alert">' +
         '<button type="button" class="alert-open" data-id="' + esc(it.id) + '">' + UI.posterHTML(it, 'w92') +
-        '<span><b>' + esc(it.title) + '</b><span>' + esc(a.text) + '</span></span></button>' +
+        '<span><b>' + esc(it.title) + '</b><span>' + esc(String(a.text || '').replace(it.title + ': ', '')) + '</span></span></button>' +
         '<button type="button" class="alert-x" data-dismiss="' + esc(a.id) + '" data-kind="' + esc(a.kind) + '" aria-label="Dismiss">✕</button></div>';
     }).join('') + '</div>';
   }

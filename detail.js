@@ -420,7 +420,7 @@
         '<div class="date-row"><input type="date" id="watchedOn" data-f="watchedOn" max="' + today() + '" value="' + esc(it.watchedOn || '') + '">' +
         '<button type="button" class="btn" data-act="today" data-f="today">Today</button></div>' +
         (it.watchedOn ? '' : '<p class="d-sub">No date yet \u2014 add it if you remember.</p>') +
-        '<div class="d-rewatch"><div class="d-rwhead"><span class="label">Rewatches' + (watches.length ? ' <em>' + watches.length + '</em>' : '') + '</span>' +
+        '<div class="d-rewatch"><div class="d-rwhead"><span class="label">' + (watches.length ? 'Rewatches <em>' + watches.length + '</em>' : 'Watched it again?') + '</span>' +
         '<span class="d-rwadd"><input type="date" id="rewatchOn" data-f="rewatchOn" aria-label="Rewatch date" max="' + today() + '" value="' + today() + '"><button type="button" class="btn ghost" data-act="rewatch" data-f="rewatch">+ Log a rewatch</button></span></div>' +
         (watches.length ? '<ul class="diary">' + watches.map(function (d) {
           return '<li><span>' + esc(fmtDate(d)) + '</span><button type="button" data-act="rmrewatch" data-date="' + esc(d) + '" aria-label="Remove rewatch on ' + esc(fmtDate(d)) + '">Remove</button></li>';
