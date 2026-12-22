@@ -275,4 +275,4 @@ textarea{width:100%;min-height:110px;resize:vertical;line-height:1.5}
 .alert-x:hover{background:rgba(255,255,255,.06)}
 .svc[aria-pressed=true]{border-color:var(--good);background:rgba(62,207,142,.12);color:var(--ink)}
 .settings-panel .row{background:var(--bg2)}
-.grid .card .t{min-height:2.5em}
+.grid .card .t{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:0}
