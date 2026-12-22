@@ -978,6 +978,17 @@ test('private setup link connects sync on a new device (no token in the public c
   await P2.page.reload(); await sleep(800);
   await openSettings(P2.page);
   assert(/Syncing automatically/i.test(await P2.page.locator('#sheet .settings').innerText()), 'still syncing after reload');
+  // iOS Safari (PHONE uses an iPhone UA): the token stays in the URL as ?connect= and the manifest is dropped,
+  // so Add to Home Screen saves a launch URL that carries it.
+  const u = await P2.page.evaluate(() => location.href);
+  assert(new URL(u).searchParams.get('connect') === b64, 'iOS keeps ?connect in the URL for Add to Home Screen, got ' + u);
+  assert(await P2.page.evaluate(() => !document.querySelector('link[rel=manifest]')), 'manifest removed on iOS so the page URL is saved');
+  // Home Screen app: separate (empty) storage, launched at that URL in standalone mode.
+  const H = await newPage(PHONE, { repoStore, config: noTok });
+  await H.page.addInitScript(() => { Object.defineProperty(navigator, 'standalone', { get: () => true }); });
+  await load(H.page, '/?connect=' + b64);
+  await waitFor(async () => (await getItems(H.page)).filter(isMatched).length > 200, { message: 'home-screen app pulled library', timeout: 20000 });
+  assert(!/connect/.test(await H.page.evaluate(() => location.href)), 'standalone app strips the token from its URL');
   // Paste path on the first phone.
   await openSettings(P.page);
   await P.page.locator('#syncToken').fill(REPO_TOKEN);

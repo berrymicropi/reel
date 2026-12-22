@@ -124,27 +124,41 @@
   })();
   // The sync token is never shipped in the public app. Each device gets it once from a private setup link
   // (index.html#connect=<base64url token>), which is stored on the device and removed from the address bar.
-  (function () {
+  // iOS keeps Home Screen apps' storage separate from Safari and launches them at the URL saved when they
+  // were added, so on iOS (outside the installed app) the link is kept in the page URL as ?connect=...
+  // and the manifest is dropped, so "Add to Home Screen" saves a URL that carries the token.
+  function decodeTok(v) {
+    try { var t = atob(String(v).replace(/-/g, '+').replace(/_/g, '/')); return /^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t) ? t : ''; } catch (e) { return ''; }
+  }
+  function isIOS() { try { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch (e) { return false; } }
+  function isStandalone() { try { return !!navigator.standalone || matchMedia('(display-mode: standalone)').matches; } catch (e) { return false; } }
+  function takeSetupLink() {
     try {
-      var m = /^#connect=([A-Za-z0-9_\-]+={0,2})$/.exec(location.hash || '');
-      if (m) {
-        var t = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
-        if (/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) localStorage.setItem('reel.syncToken', t);
-        history.replaceState(null, '', location.pathname + location.search);
+      var hm = /^#connect=([A-Za-z0-9_\-]+={0,2})$/.exec(location.hash || '');
+      var qm = /[?&]connect=([A-Za-z0-9_\-]+={0,2})/.exec(location.search || '');
+      var raw = hm ? hm[1] : qm ? qm[1] : '';
+      var t = raw && decodeTok(raw);
+      if (!raw) return '';
+      var keep = !!t && isIOS() && !isStandalone();
+      var url = location.pathname + (keep ? '?connect=' + raw : '') + (hm ? '' : location.hash);
+      history.replaceState(null, '', url);
+      if (keep) {
+        try { var lm = document.querySelector('link[rel="manifest"]'); if (lm) lm.remove(); } catch (e) { /* ignore */ }
       }
-    } catch (e) { /* ignore */ }
+      if (t) localStorage.setItem('reel.syncToken', t);
+      return t;
+    } catch (e) { return ''; }
+  }
+  (function () {
+    takeSetupLink();
     if (!CFG.sync.token) { try { CFG.sync.token = cfgStr(localStorage.getItem('reel.syncToken')); } catch (e) { /* ignore */ } }
   })();
   // Setup link opened in a tab that already has the app loaded (only the hash changes, no reload).
   try {
     window.addEventListener('hashchange', function () {
-      var m = /^#connect=([A-Za-z0-9_\-]+={0,2})$/.exec(location.hash || '');
-      if (!m) return;
-      try {
-        var t = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
-        history.replaceState(null, '', location.pathname + location.search);
-        if (/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) setDeviceSyncToken(t);
-      } catch (e) { /* ignore */ }
+      if (!/^#connect=/.test(location.hash || '')) return;
+      var t = takeSetupLink();
+      if (t) setDeviceSyncToken(t);
     });
   } catch (e) { /* non-browser */ }
   function setDeviceSyncToken(t) {
