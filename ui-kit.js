@@ -21,6 +21,13 @@
     return '★★★★★'.slice(0, full) + (half ? '½' : '');
   }
 
+  // Star rating as HTML with a true half star (left half gold, right half dim).
+  function starsHTML(r) {
+    if (r == null || r === '' || isNaN(r) || r <= 0) return '';
+    var full = Math.floor(r), half = r - full >= 0.5;
+    return '<span class="mini-stars" aria-label="' + r + ' out of 5 stars">' + '★★★★★'.slice(0, full) + (half ? '<span class="hs">★</span>' : '') + '</span>';
+  }
+
   function img(path, size) {
     if (!path) return '';
     if (/^https?:|^data:|^blob:/.test(path)) return path;
@@ -50,7 +57,7 @@
     if (inLib && inLib.favorite) badges += '<span class="badge fav" title="Favorite"><svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-10-9.3C.3 8.4 2.3 4 6.4 4c2.3 0 3.8 1.3 5.6 3.3C13.8 5.3 15.3 4 17.6 4 21.7 4 23.7 8.4 22 11.7 19.5 16.4 12 21 12 21z"/></svg></span>';
     else if (!o.id && inLib) badges += '<span class="badge warn" title="' + esc(STATUS_LABEL[inLib.status] || '') + '">' + (inLib.status === 'watched' ? '✓' : inLib.status === 'watching' ? '▶' : '+') + '</span>';
     var under = extra.under != null ? extra.under :
-      (inLib && inLib.rating ? '<span class="mini-stars">' + stars(inLib.rating) + '</span>' : '<span>' + esc(o.year || '') + '</span>');
+      (inLib && inLib.rating ? starsHTML(inLib.rating) : '<span>' + esc(o.year || '') + '</span>');
     return '<button type="button" class="card"' + attr + ' aria-label="' + esc(o.title + (o.year ? ' (' + o.year + ')' : '')) + '">' +
       '<div class="poster-wrap" style="position:relative">' + posterHTML(o) + badges + (extra.overlay || '') + '</div>' +
       '<div class="t">' + esc(o.title) + '</div>' +
@@ -113,7 +120,7 @@
   });
 
   window.UI = {
-    esc: esc, today: today, fmtDate: fmtDate, stars: stars, img: img,
+    esc: esc, today: today, fmtDate: fmtDate, stars: stars, starsHTML: starsHTML, img: img,
     posterHTML: posterHTML, cardHTML: cardHTML, toast: toast,
     openSheet: openSheet, closeSheet: closeSheet, sheetOpen: sheetOpen,
     STATUS_LABEL: STATUS_LABEL,

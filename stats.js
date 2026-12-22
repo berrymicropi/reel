@@ -382,7 +382,7 @@
       var it = e.item;
       return openBtn(it, poster(it, 'w185') +
         '<span class="st-pt">' + esc(it.title) + '</span>' +
-        (showRating && num(it.rating) ? '<span class="mini-stars">' + esc(starText(Number(it.rating))) + '</span>' : '<span class="st-ps">' + esc(it.year || '') + '</span>'), 'st-pcard');
+        (showRating && num(it.rating) ? (window.UI && UI.starsHTML ? UI.starsHTML(Number(it.rating)) : '<span class="mini-stars">' + esc(starText(Number(it.rating))) + '</span>') : '<span class="st-ps">' + esc(it.year || '') + '</span>'), 'st-pcard');
     }).join('') + '</div>';
   }
 

@@ -94,9 +94,12 @@ main:focus{outline:none}
 .badge.fav{left:auto;right:6px;color:#ff5d7a;padding:3px 5px}
 .badge.fav svg{width:13px;height:13px;fill:currentColor;stroke:none;display:block}
 .badge.warn{left:auto;right:6px;background:var(--accent2);color:#1a1000}
-.card .meta{font-size:13px;color:var(--mute);display:flex;justify-content:space-between;gap:6px;align-items:center;min-height:18px}
+.card .meta{font-size:13px;color:var(--mute);display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-height:18px;line-height:1.35}
+.card .meta>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.card .meta .d{font-size:12.5px}
 .card .t{font-size:14px;font-weight:600;line-height:1.25;color:var(--ink);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .mini-stars{color:var(--star);font-size:13px;letter-spacing:1px;white-space:nowrap}
+.mini-stars .hs{background:linear-gradient(90deg,var(--star) 50%,#3a3e4a 50%);-webkit-background-clip:text;background-clip:text;color:transparent}
 .progress{position:absolute;left:0;right:0;bottom:0;padding:16px 8px 7px;background:linear-gradient(transparent,rgba(0,0,0,.85));font-size:12px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
 .plus1{padding:3px 8px;border-radius:7px;background:var(--accent);color:#140a04;font-weight:800;font-size:12px;min-height:26px}
 
@@ -272,3 +275,4 @@ textarea{width:100%;min-height:110px;resize:vertical;line-height:1.5}
 .alert-x:hover{background:rgba(255,255,255,.06)}
 .svc[aria-pressed=true]{border-color:var(--good);background:rgba(62,207,142,.12);color:var(--ink)}
 .settings-panel .row{background:var(--bg2)}
+.grid .card .t{min-height:2.5em}

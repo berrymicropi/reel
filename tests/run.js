@@ -485,7 +485,9 @@ test('half-star rating (click + keyboard)', async () => {
   await closeDetail(page);
   // Grid card shows the half star.
   const under = await page.locator(`#main .card[data-id="${arrival._key}"] .meta`).first().innerText().catch(() => '');
-  assert(/★★★½/.test(under), `card shows ★★★½ (got "${under}")`);
+  const lbl = await page.locator(`#main .card[data-id="${arrival._key}"] .meta .mini-stars`).first().getAttribute('aria-label').catch(() => '');
+  const halves = await page.locator(`#main .card[data-id="${arrival._key}"] .meta .mini-stars .hs`).count();
+  assert(lbl === '3.5 out of 5 stars' && halves === 1 && /^★★★★$/.test(under.split('\n')[0].trim()), `card shows 3 stars + a half star (got "${under}", ${lbl}, halves ${halves})`);
   await page.reload(); await sleep(500);
   await openItem(page, arrival);
   assert(ratingText(3.5).test(await rateVal(page)), `after reload .rate-val shows 3.5 (got "${await rateVal(page)}")`);

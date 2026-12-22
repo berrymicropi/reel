@@ -170,13 +170,13 @@
   function libCardHTML(i, tab) {
     var under, overlay = '';
     if (tab === 'watched') {
-      under = (i.rating ? '<span class="mini-stars">' + UI.stars(i.rating) + '</span>' : '<span style="color:var(--dim)">Unrated</span>') +
-        '<span>' + esc(i.watchedOn ? UI.fmtDate(i.watchedOn, { short: true }) : (i.year || '')) + '</span>';
+      under = (i.rating ? UI.starsHTML(i.rating) : '<span style="color:var(--dim)">Unrated</span>') +
+        '<span class="d">' + esc(i.watchedOn ? UI.fmtDate(i.watchedOn) : 'No date') + '</span>';
     } else if (tab === 'watching' && i.type === 'tv') {
       under = '<span>' + esc(progressText(i)) + '</span>';
       overlay = '<div class="progress"><span>' + esc(progressText(i)) + '</span><span class="plus1" role="button" tabindex="0" data-plus1="' + esc(i.id) + '" aria-label="Mark next episode of ' + esc(i.title) + '">+1 ep</span></div>';
     } else {
-      under = '<span>' + esc(i.year || '') + '</span>' + (i.rating ? '<span class="mini-stars">' + UI.stars(i.rating) + '</span>' : '');
+      under = '<span>' + esc(i.year || '') + '</span>' + (i.rating ? UI.starsHTML(i.rating) : '');
     }
     if (i.match === 'review' || i.match === 'none') overlay += '<span class="badge warn" title="Check this match" style="top:auto;bottom:6px">?</span>';
     return UI.cardHTML(i, { under: under, overlay: overlay });
@@ -185,10 +185,10 @@
     var bits = [i.year, i.type === 'tv' ? 'TV' + (i.seasons ? ' · ' + i.seasons + ' season' + (i.seasons > 1 ? 's' : '') : '') : (i.runtime ? Math.floor(i.runtime / 60) + 'h ' + (i.runtime % 60) + 'm' : 'Movie')]
       .concat((i.genres || []).slice(0, 2)).filter(Boolean);
     var right = '';
-    if (i.status === 'watched') right = (i.rating ? '<span class="mini-stars">' + UI.stars(i.rating) + '</span>' : '<span style="color:var(--dim)">Unrated</span>') +
+    if (i.status === 'watched') right = (i.rating ? UI.starsHTML(i.rating) : '<span style="color:var(--dim)">Unrated</span>') +
       '<span>' + (i.watchedOn ? UI.fmtDate(i.watchedOn, { short: true }) : '') + ((i.rewatches || []).length ? ' · ' + ((i.rewatches.length + 1) + '×') : '') + '</span>';
     else if (i.status === 'watching' && i.type === 'tv') right = esc(progressText(i));
-    else if (i.rating) right = '<span class="mini-stars">' + UI.stars(i.rating) + '</span>';
+    else if (i.rating) right = UI.starsHTML(i.rating);
     return '<button type="button" class="row" data-id="' + esc(i.id) + '">' + UI.posterHTML(i, 'w154') +
       '<div><div class="t">' + esc(i.title) + (i.favorite ? ' <span style="color:#ff5d7a">♥</span>' : '') + '</div><div class="s">' + esc(bits.join(' · ')) + '</div>' +
       (i.notes ? '<div class="s" style="color:var(--dim);display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden">“' + esc(i.notes) + '”</div>' : '') +
