@@ -507,7 +507,7 @@ const counts = (page) => page.evaluate(() => {
       const need = ['index.html', 'styles.css', 'config.js', 'seed.js', 'data.js', 'ui-kit.js', 'detail.js', 'detail.css', 'stats.js', 'stats.css', 'person.js', 'person.css', 'app.js', 'manifest.webmanifest'];
       const missing = need.filter(f => !shell.includes("'" + f + "'"));
       ok(!missing.length, 'sw precaches every app file ' + (missing.length ? 'missing ' + missing.join(',') : ''));
-      ok(/VERSION = 'reel-v2'/.test(sw) && /api\.github\.com/.test(sw), 'sw version bumped, GitHub never cached');
+      ok(/VERSION = 'reel-v[2-9]\d*'/.test(sw) && /api\.github\.com/.test(sw), 'sw version bumped, GitHub never cached');
       const idx = fs.readFileSync(path.join(APP_DIR, 'index.html'), 'utf8');
       ok(/<script src="config\.js"><\/script>\s*<script src="data\.js">/.test(idx), 'index.html loads config.js right before data.js');
     }

@@ -135,6 +135,18 @@
     } catch (e) { /* ignore */ }
     if (!CFG.sync.token) { try { CFG.sync.token = cfgStr(localStorage.getItem('reel.syncToken')); } catch (e) { /* ignore */ } }
   })();
+  // Setup link opened in a tab that already has the app loaded (only the hash changes, no reload).
+  try {
+    window.addEventListener('hashchange', function () {
+      var m = /^#connect=([A-Za-z0-9_\-]+={0,2})$/.exec(location.hash || '');
+      if (!m) return;
+      try {
+        var t = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+        history.replaceState(null, '', location.pathname + location.search);
+        if (/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) setDeviceSyncToken(t);
+      } catch (e) { /* ignore */ }
+    });
+  } catch (e) { /* non-browser */ }
   function setDeviceSyncToken(t) {
     t = cfgStr(t);
     try { if (t) localStorage.setItem('reel.syncToken', t); else localStorage.removeItem('reel.syncToken'); } catch (e) { /* ignore */ }
@@ -1289,7 +1301,25 @@
   }
 
   // ------------------------------------------------------------------ lifecycle
+  // Seed rows whose match was later confirmed: clear the "please check" flag without touching user fields.
+  function clearConfirmedReviews() {
+    try {
+      var rows = window.SEED || [];
+      Object.keys(items).forEach(function (id) {
+        var it = items[id], m = /^seed-(\d+)$/.exec(id);
+        if (!m || !it || it.match !== 'review') return;
+        var row = rows[+m[1]];
+        if (row && row[9] && row[11] === false && it.imdbId === row[9]) {
+          it.match = 'ok';
+          if (it.q) it.q.needsReview = false;
+          it.metaAt = now();
+        }
+      });
+      saveSoon();
+    } catch (e) { /* ignore */ }
+  }
   function boot() {
+    clearConfirmedReviews();
     var started = false;
     function startImport() { if (started) return; started = true; if (hasTmdb()) runImport(); }
     if (syncProvider()) {

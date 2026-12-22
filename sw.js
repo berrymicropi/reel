@@ -1,5 +1,5 @@
 /* Reel service worker */
-const VERSION = 'reel-v2';
+const VERSION = 'reel-v3';
 const SHELL_CACHE = VERSION + '-shell';
 const IMG_CACHE = VERSION + '-img';
 const API_CACHE = VERSION + '-api';
