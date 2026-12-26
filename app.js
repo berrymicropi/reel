@@ -49,7 +49,7 @@
     var key = i.updatedAt + '|' + i.metaAt, c = hayCache.get(i);
     if (c && c.key === key) return c;
     var t = norm(i.title), dates = [i.watchedOn].concat(i.rewatches || []).filter(Boolean);
-    c = { key: key, tight: t.replace(/ /g, ''), dates: dates,
+    c = { key: key, title: t, tight: t.replace(/ /g, ''), dates: dates,
       all: [t, i.year || '', norm((i.genres || []).join(' ')), norm(i.notes), dates.map(monthWords).join(' ')].join(' ') };
     hayCache.set(i, c);
     return c;
@@ -59,7 +59,9 @@
     if (!q) return true;
     var h = hay(i), ym = /^\s*(\d{4}-\d{2}(-\d{2})?)\s*$/.exec(raw);
     if (ym) return h.dates.some(function (d) { return d.indexOf(ym[1]) === 0; });
-    return h.tight.indexOf(q.replace(/ /g, '')) >= 0 || q.split(' ').every(function (w) { return h.all.indexOf(w) >= 0; });
+    var my = new RegExp('\\b(?:(' + MONTHS.join('|') + ') (\\d{4})|(\\d{4}) (' + MONTHS.join('|') + '))\\b').exec(q);
+    if (my && h.all.indexOf((my[1] || my[4]) + ' ' + (my[2] || my[3])) < 0) return false;
+    return h.tight.indexOf(q.replace(/ /g, '')) >= 0 && (q.length > 4 || h.title.indexOf(q) >= 0) || q.split(' ').every(function (w) { return h.all.indexOf(w) >= 0; });
   }
   function len(i) {
     if (i.type === 'movie') return i.runtime || 0;
@@ -193,6 +195,7 @@
         if (was && im && was.getAttribute('src') === im.getAttribute('src')) im.classList.add('ok');
       }
       next[p.id] = { h: p.h, node: node };
+      if (p.node && o && o.node === cur) { cur = cur.nextSibling; box.removeChild(o.node); }
       if (node === cur) cur = cur.nextSibling; else box.insertBefore(node, cur);
     });
     while (cur) { var n = cur.nextSibling; box.removeChild(cur); cur = n; }
@@ -202,6 +205,7 @@
 
   function renderLibrary(tab) {
     var st = f(tab);
+    if (st.chips.stopped && !Data.items().some(function (i) { return i.status === 'watching' && i.stopped; })) st.chips.stopped = false;
     var all = itemsFor(tab);
     var sorts = SORTS[tab];
     if (!sorts.some(function (s) { return s[0] === st.sort; })) st.sort = sorts[0][0];
@@ -366,11 +370,13 @@
     if (!it) return;
     var info = Data.tv(it), snap = Data.snapshot(id), undo = { undo: function () { Data.restore(id, snap); } };
     if (!info.next) {
+      if (Date.now() - (UI.plusAt || 0) < 600) return; // the second half of a double tap on +1
       if (!info.canFinish) { UI.toast(info.upcoming ? 'You’re caught up. Next episode ' + dayText(info.upcoming.date) : 'You’re caught up'); return; }
       Data.patch(id, { status: 'watched' });
       UI.toast('Finished ' + it.title, undo);
       return;
     }
+    UI.plusAt = Date.now();
     it = Data.patch(id, { progress: info.next });
     var now = Data.tv(it);
     UI.toast(it.title + ' · S' + info.next.s + ' E' + info.next.e + ' watched' + (now.known && !now.left ? (it.ended ? '. That’s the finale!' : '. You’re caught up') : ''), undo);
@@ -379,6 +385,7 @@
   // ---------- search ----------
   var searchSeq = 0;
   var lastSearch = null; // {q, res, top}: to return to the results after looking at one of them
+  var searchTyped = false; // the box says something the results don't answer yet
   function openSearch(prefill, back) {
     var panel = UI.openSheet(
       '<div class="search-top"><input id="searchInput" type="search" placeholder="Movies, TV shows, people" aria-label="Search movies, TV shows and people" autocomplete="off" enterkeyhint="search" value="' + esc(prefill || '') + '">' +
@@ -386,22 +393,28 @@
       '<div class="search-body" id="searchBody"></div>', { className: 'search', label: 'Search' });
     var input = $('#searchInput', panel);
     var t = null;
-    input.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { runSearch(input.value); }, 260); });
+    input.addEventListener('input', function () { clearTimeout(t); searchTyped = true; t = setTimeout(function () { runSearch(input.value); }, 260); });
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { clearTimeout(t); runSearch(input.value); input.blur(); } }); // blur: hides the phone keyboard
-    if (back) { ++searchSeq; showResults($('#searchBody'), back.q, back.res); panel.scrollTop = back.top; return; }
+    if (back) { ++searchSeq; showResults($('#searchBody'), back.q, back.res); panel.scrollTop = back.top;
+      var was = back.key && $('#searchBody .res[data-key="' + CSS.escape(back.key) + '"] .open');
+      if (was) was.focus({ preventScroll: true });
+      if (back.typed) runSearch(back.q);
+      return;
+    }
     setTimeout(function () { input.focus(); }, 60);
     runSearch(input.value);
   }
   // Open something from the results; closing it leads back to them.
-  function fromSearch(open) {
+  function fromSearch(open, key) {
     var body = $('#searchBody'), panel = body && body.closest('.panel');
-    var keep = body && body._results ? { q: $('#searchInput').value.trim(), res: body._results, top: panel.scrollTop } : null;
+    var keep = body && body._results ? { q: $('#searchInput').value.trim(), res: body._results, top: panel.scrollTop, key: key, typed: searchTyped } : null;
     open(keep ? function () { openSearch(keep.q, keep); } : null);
   }
   function runSearch(q) {
     var body = $('#searchBody');
     if (!body) return;
     var seq = ++searchSeq;
+    searchTyped = false;
     q = (q || '').trim();
     if (!Data.hasTmdb()) {
       // Offline/keyless: search the library only.
@@ -480,11 +493,12 @@
     var id = it.id, isToday = status === 'watched' && it.watchedOn === UI.today() && !(snap && snap.watchedOn === it.watchedOn);
     var kept = gone && (gone.rating || gone.notes);
     var msg = status === 'watchlist' ? 'Added to watchlist: ' : status === 'watching' ? 'Started watching: ' : isToday ? 'Watched today: ' : 'Marked watched: ';
-    UI.toast(msg + it.title + (kept ? ', with your earlier ' + [gone.rating ? 'rating' : '', gone.notes ? 'notes' : ''].filter(Boolean).join(' and ') : ''), {
+    var back = snap && snap.watchedOn === UI.today() && it.watchedOn !== snap.watchedOn; // it was a wrong tap
+    UI.toast(msg + it.title + (back ? '. Today’s watch was taken off' : '') + (kept ? ', with your earlier ' + [gone.rating ? 'rating' : '', gone.notes ? 'notes' : ''].filter(Boolean).join(' and ') : ''), {
       undo: function () { if (snap) Data.restore(id, snap); else Data.remove(id); if (onUndo) onUndo(); },
       action: isToday ? { label: snap && snap.watchedOn ? 'Not today' : 'No date', run: function () {
         // seen it, but not today: leave the date out (or put the earlier one back)
-        Data.restore(id, { watchedOn: (snap && snap.watchedOn) || '', rewatches: (snap && snap.rewatches) || [] });
+        Data.patch(id, { watchedOn: (snap && snap.watchedOn) || '', rewatches: (snap && snap.rewatches) || [] });
         UI.toast(snap && snap.watchedOn ? 'Kept the earlier date' : 'Saved without a date. You can add one on its page.');
       } } : null,
     });
@@ -511,7 +525,7 @@
     var ci = Data.configInfo ? Data.configInfo() : {};
     var ss = Data.syncState ? Data.syncState() : {};
     var imp = Data.importState ? Data.importState() : {};
-    var review = Data.items().filter(function (i) { return i.match === 'review' || i.match === 'none'; });
+    var review = Data.items().filter(function (i) { return i.match === 'review' || (i.match === 'none' && !imp.running); });
     var all = Data.items();
     var html = '<div class="sbar"><button type="button" class="close" data-act="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' +
       '<div class="settings">' +
@@ -529,7 +543,8 @@
       '<h3>Matches to check</h3>' +
       (review.length ? '<p>These titles were matched with less certainty. Tap one to say it’s right or change it.</p><div class="review-list">' +
         review.map(function (i) { return '<button type="button" class="row" data-id="' + esc(i.id) + '">' + UI.posterHTML(i, 'w92') + '<div><div class="t">' + esc(i.title) + '</div><div class="s">' + esc([i.year, i.type === 'tv' ? 'TV' : 'Movie', i.match === 'none' ? 'Not found yet' : 'Please check'].filter(Boolean).join(' · ')) + '</div></div><div class="r">›</div></button>'; }).join('') + '</div>'
-        : '<p class="ok">All ' + (imp.matched || all.length) + ' titles are matched.</p>') +
+        : imp.running ? '<p>Still loading details for your titles.</p>' : !all.length ? '<p>Nothing to check.</p>'
+        : '<p class="ok">' + (all.length === 1 ? 'Your title is matched.' : 'All ' + all.length + ' titles are matched.') + '</p>') +
 
       '<h3>Backup</h3><p>Download your whole library (ratings, notes, dates) as a file, or restore from one.</p>' +
       '<div class="field-row backup-row"><button type="button" class="btn" id="exportBtn">Download backup</button>' +
@@ -565,7 +580,7 @@
     }
     var where = ss.provider === 'gist' ? 'your GitHub gist' : 'your private GitHub storage';
     if (ss.status === 'error') {
-      var damaged = /damaged/.test(ss.error || ''), token = ss.provider === 'github-repo' && [401, 403, 404].indexOf(ss.code) >= 0;
+      var damaged = /damaged/.test(ss.error || ''), token = ss.provider === 'github-repo' && [401, 403, 404].indexOf(ss.code) >= 0; // 429 = just busy
       return '<p><span class="bad">Sync problem: ' + esc(ss.error || 'unknown') + '</span></p><p>Everything you change is still saved on this device.</p>' +
         '<div class="field-row"><button type="button" class="btn" data-act="sync-now">Try again</button>' +
         (damaged ? '<button type="button" class="btn" data-act="sync-force">Replace it with this device’s library</button>' : '') + '</div>' +
@@ -580,14 +595,17 @@
     var box = $('#syncBox'), tok = $('#syncToken');
     if (!box || (tok && (tok.value || document.activeElement === tok))) return;
     var html = syncLine(Data.syncState(), Data.configInfo());
-    if (box._h !== html) { box.innerHTML = html; box._h = html; }
+    if (box._h === html) return;
+    var had = document.activeElement && box.contains(document.activeElement);
+    box.innerHTML = html; box._h = html;
+    if (had) { var b = $('[data-act=sync-now]', box); if (b) { b.disabled = false; b.focus({ preventScroll: true }); } }
   }
   // ---------- restore ----------
   function count(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
   function restoreFile(txt) {
     var p;
     try { p = Data.previewBackup(txt); } catch (err) { UI.toast('That file isn’t a Reel backup'); return; }
-    if (!p.changed && !p.removed) return doRestore(txt, 'merge', p.missing);
+    if (!p.changed && !p.removed) return doRestore(txt, 'merge');
     var day = /^\d{4}-\d{2}-\d{2}T/.test(p.exportedAt) ? new Date(p.exportedAt) : null;
     var diffs = [p.changed ? count(p.changed, 'title') + (p.changed === 1 ? ' is' : ' are') + ' different from now' : '', p.removed ? 'you removed ' + p.removed + ' of them since' : '',
       p.missing ? p.missing + (p.missing === 1 ? ' isn’t' : ' aren’t') + ' in your library' : ''].filter(Boolean);
@@ -597,30 +615,33 @@
       '<h3>Only fill in what’s missing</h3><p>Your newer changes stay, and titles you removed stay removed.</p><button type="button" class="btn" data-restore="merge">Fill in what’s missing</button></div>',
       { className: 'settings-panel', label: 'Restore backup', onBack: openSettings }).addEventListener('click', function (e) {
         var b = e.target.closest('[data-restore]');
-        if (b) doRestore(txt, b.dataset.restore, b.dataset.restore === 'merge' ? p.missing : p.total);
+        if (b) doRestore(txt, b.dataset.restore);
       });
   }
-  function doRestore(txt, mode, n) {
-    var before = Data.libraryCopy();
-    try { Data.importJSON(txt, mode); } catch (err) { UI.toast('That file isn’t a Reel backup'); return; }
+  function doRestore(txt, mode) {
+    var before = Data.libraryCopy(), s = Data.settings(), was = { region: s.region, myServices: s.myServices }, n;
+    try { n = Data.importJSON(txt, mode); } catch (err) { UI.toast('That file isn’t a Reel backup'); return; }
+    var after = Data.libraryCopy();
     UI.closeSheet(); render();
-    UI.toast(mode === 'replace' ? 'Back to that backup: ' + count(n, 'title') : n ? 'Restored ' + count(n, 'title') : 'Everything in that backup is already here',
-      mode === 'replace' || n ? { undo: function () { Data.putLibrary(before); } } : {});
+    UI.toast(!n ? 'Everything in that backup is already here' : mode === 'replace' ? 'Back to that backup: ' + count(n, 'title') + ' changed' : 'Restored ' + count(n, 'title'),
+      n ? { undo: function () { Data.putLibrary(before, after); Data.setSettings(was); } } : {});
   }
   function loadServices(panel) {
     if (!Data.hasTmdb() || !Data.providerList) return;
-    var box = $('#services', panel);
+    var box = $('#services', panel), region = Data.settings().region;
     Data.providerList().then(function (list) {
-      if (!box.isConnected) return;
+      if (!box.isConnected || Data.settings().region !== region) return; // another country was picked meanwhile
       var mine = (Data.settings().myServices || []).map(Number);
       var top = (list || []).slice(0, 40);
       // Keep already-picked services visible even if they're not in the top 40.
       (list || []).forEach(function (p) { if (mine.indexOf(Number(p.id)) >= 0 && top.indexOf(p) < 0) top.push(p); });
+      // picked for another country: still shown, so it can be switched off
+      mine.forEach(function (id) { if (!top.some(function (p) { return Number(p.id) === id; })) top.push({ id: id, name: Data.providerName(id) || 'Service ' + id }); });
       box.innerHTML = top.map(function (p) {
         return '<button type="button" class="chip svc" data-svc="' + esc(p.id) + '" aria-pressed="' + (mine.indexOf(Number(p.id)) >= 0) + '">' +
           (p.logo ? '<img src="' + esc(Data.img(p.logo, 'w45')) + '" onerror="this.remove()" alt="" width="20" height="20" style="display:inline-block;vertical-align:-5px;border-radius:5px;margin-right:6px">' : '') + esc(p.name) + '</button>';
       }).join('') || '<span style="color:var(--dim)">No services found for this country.</span>';
-    }).catch(function () { if (box.isConnected) box.innerHTML = '<span style="color:var(--dim)">Couldn’t load services.</span>'; });
+    }).catch(function () { if (box.isConnected && Data.settings().region === region) box.innerHTML = '<span style="color:var(--dim)">Couldn’t load the services. Check your connection, then open Settings again.</span>'; });
   }
   function download(name, text) {
     var blob = new Blob([text], { type: 'application/json' });
@@ -643,7 +664,7 @@
       var act = el.dataset.act;
       if (act === 'close') UI.leaveSheet();
       else if (act === 'retry-search') runSearch($('#searchInput').value);
-      else if (act === 'clear-filters') { var cf = f(ui.tab); cf.q = ''; cf.type = 'all'; cf.chips = {}; $('#libTools')._h = null; saveUI(); render(); }
+      else if (act === 'clear-filters') { var cf = f(ui.tab); cf.q = ''; cf.type = 'all'; cf.chips = {}; $('#libTools')._h = null; saveUI(); render(); var fi = $('#filter'); if (fi && matchMedia('(pointer:fine)').matches) fi.focus({ preventScroll: true }); }
       else if (act === 'sync-force') Data.sync({ force: true });
       else if (act === 'search') openSearch();
       else if (act === 'retry-import') Data.runImport({ force: true });
@@ -657,7 +678,7 @@
       if (r) fromSearch(function (back) {
         if (r.type === 'person') Person.open(r.tmdbId, { onBack: back });
         else Detail.open(r.id ? r.id : r, { onBack: back });
-      });
+      }, r.key || r.type + '-' + r.tmdbId);
       return;
     }
     // settings sheet
@@ -689,7 +710,7 @@
       var tok = $('#ghToken').value.trim();
       if (!tok) { UI.toast('Paste a token first'); return; }
       el = t.closest('#ghConnect'); el.disabled = true; el.textContent = 'Connecting…';
-      Data.ghConnect(tok).then(function () { UI.toast('Sync connected'); UI.closeSheet(); openSettings(); })
+      Data.ghConnect(tok).then(function () { UI.toast('Sync connected'); if (el.isConnected) { UI.closeSheet(); openSettings(); } })
         .catch(function (err) { UI.toast(err && err.message || 'Could not connect'); el.disabled = false; el.textContent = 'Connect'; });
       return;
     }
@@ -703,6 +724,7 @@
         var st = Data.syncState();
         UI.toast(st.status === 'error' ? 'Sync problem: ' + st.error : 'Sync connected');
         document.activeElement && document.activeElement.blur && document.activeElement.id === 'syncToken' && document.activeElement.blur();
+        if ($('#syncBox')) $('#syncBox')._h = null; // same words as before: the button still has to come back
         paintSync();
       }, function (err) { UI.toast(err.message); sb.disabled = false; sb.textContent = sl; });
       return;
@@ -724,6 +746,8 @@
     if (t.closest('#dirBtn')) { st.dir = st.dir === 'asc' ? 'desc' : 'asc'; saveUI(); render(); return; }
   });
   document.addEventListener('keydown', function (e) {
+    var send = e.key === 'Enter' && { syncToken: '#syncTokenSave', ghToken: '#ghConnect', tmdbKey: '#saveKeys', omdbKey: '#saveKeys' }[e.target.id];
+    if (send && $(send)) { e.preventDefault(); $(send).click(); return; }
     if (e.key === '/' && !UI.sheetOpen() && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); openSearch(); }
   });
   document.addEventListener('change', function (e) {
@@ -755,13 +779,16 @@
       // Don't yank the list from under someone typing in the filter.
       var y = window.scrollY;
       render();
-      window.scrollTo(0, y);
+      if (window.scrollY !== y) window.scrollTo(0, y);
     }, 250);
   }
   Data.on('change', soon);
+  Data.on('change', function (e) { var i = e && e.item; if (i && i.tmdbId && $('#searchBody')) refreshSearchRow(i.type + '-' + i.tmdbId); });
   Data.on('import', renderBanner);
   Data.on('sync', function () { renderBanner(); paintSync(); });
   Data.on('storage', renderBanner);
+  function badLink() { UI.toast('That setup link looks incomplete. Copy the whole link and open it again.'); }
+  Data.on('linkproblem', badLink);
   Data.on('alerts', soon);
   // "Tomorrow", "Out now" and the caught-up lines depend on the date: redraw when the app comes back or midnight passes.
   var day = UI.today();
@@ -771,7 +798,7 @@
   // ---------- boot ----------
   setTab(ui.tab, { keepScroll: true });
   // Data boots the seed import itself (after the first sync pull, so a second device doesn't re-match).
-  if (Data.setupLinkProblem && Data.setupLinkProblem()) UI.toast('That setup link looks incomplete. Copy the whole link and open it again.');
+  if (Data.setupLinkProblem && Data.setupLinkProblem()) badLink();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     var hadWorker = !!navigator.serviceWorker.controller, updated = false, touched = false, checkedAt = Date.now();
     ['pointerdown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, function () { touched = true; }, { capture: true, once: true }); });
@@ -785,8 +812,10 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
       if (updated && !UI.sheetOpen()) { location.reload(); return; }
-      if (Date.now() - checkedAt > 600e3) { checkedAt = Date.now(); navigator.serviceWorker.getRegistration().then(function (g) { if (g) return g.update(); }).catch(function () {}); }
+      if (Date.now() - checkedAt > 600e3) lookForUpdate();
     });
+    function lookForUpdate() { checkedAt = Date.now(); navigator.serviceWorker.getRegistration().then(function (g) { if (g) return g.update(); }).catch(function () {}); }
+    setInterval(lookForUpdate, 3600e3); // a tab that stays open for days
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') newDay(); });
 })();

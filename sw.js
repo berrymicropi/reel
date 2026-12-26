@@ -1,7 +1,7 @@
 /* Reel service worker.
    The app's own files are served from one complete, versioned set: an update replaces all of them or none.
    VERSION must change with every release, or installed copies never see it: run `node tools/bump-sw.js` before committing. */
-const VERSION = 'reel-0757ae22bd';
+const VERSION = 'reel-f554cd1d75';
 const SHELL_CACHE = VERSION + '-shell';
 // Posters and API answers outlive updates.
 const IMG_CACHE = 'reel-img';
@@ -21,7 +21,12 @@ self.addEventListener('install', (event) => {
     const fresh = (u) => new Request(u, { cache: 'reload' });
     try {
       const cache = await caches.open(SHELL_CACHE);
-      await cache.addAll(SHELL.map(fresh)); // one missing file = no update; the installed version keeps running
+      // One missing file = no update; the installed version keeps running. ?v= gets past copies kept by the host's own cache.
+      await Promise.all(SHELL.map(async (u) => {
+        const res = await fetch(fresh(u + '?v=' + VERSION));
+        if (!res.ok) throw new Error(u + ' ' + res.status);
+        await cache.put(u, res);
+      }));
       await Promise.all(ICONS.map((u) => cache.add(fresh(u)).catch(() => {})));
     } catch (e) {
       await caches.delete(SHELL_CACHE);
@@ -73,7 +78,7 @@ async function api(event, req) {
   const net = fetch(req).then((res) => { save(event, cache, req, res, API_MAX); return res; });
   const hit = cache && await cache.match(req);
   if (!hit) return net;
-  return Promise.race([net.catch(() => hit), new Promise((r) => setTimeout(() => r(hit), SLOW))]);
+  return Promise.race([net.then((res) => (res.status >= 500 ? hit : res), () => hit), new Promise((r) => setTimeout(() => r(hit), SLOW))]);
 }
 
 self.addEventListener('fetch', (event) => {

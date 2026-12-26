@@ -337,7 +337,7 @@
     document.addEventListener('keydown', function (e) {
       if (!alive()) return;
       if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); close(); }
-      else if (e.key === 'ArrowLeft' && e.altKey && depth()) { e.preventDefault(); back(); }
+      else if (e.key === 'ArrowLeft' && e.altKey && depth()) { e.preventDefault(); e.stopImmediatePropagation(); back(); }
     }, true);
   }
   function refocus(act, v) {

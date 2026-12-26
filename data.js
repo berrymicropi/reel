@@ -28,7 +28,7 @@
 
   // User fields, grouped: each group syncs as a unit with its own clock (item.uAt[group]).
   var GROUPS = {
-    watch: ['status', 'watchedOn', 'startedOn', 'startedAt', 'progress', 'seenSeasons', 'epLog', 'leftOn', 'stopped'],
+    watch: ['status', 'watchedOn', 'startedOn', 'startedAt', 'progress', 'seenSeasons', 'epLog', 'fin', 'base', 'mark', 'leftOn', 'stopped'],
     rewatch: ['rewatches', 'rwAt'],
     rating: ['rating'], notes: ['notes'], fav: ['favorite'], life: ['deleted', 'addedAt'],
   };
@@ -178,8 +178,14 @@
       var t = decodeTok(raw);
       if (!t) linkProblem = true;
       // The Home Screen app starts at the same saved link every time. Use each link once, so a newer token isn't replaced by an old one.
-      var mark = strHash(raw), have = '';
-      try { have = localStorage.getItem('reel.syncToken') || ''; if (!hm && have && localStorage.getItem('reel.linkUsed') === mark) t = ''; else if (t) localStorage.setItem('reel.linkUsed', mark); } catch (e) { /* ignore */ }
+      var mark = strHash(raw), have = '', cut = false;
+      try {
+        have = localStorage.getItem('reel.syncToken') || '';
+        cut = !!t && t !== have && have.indexOf(t) === 0; // the same link with its end missing: the good token stays
+        var used = (localStorage.getItem('reel.linkUsed') || '').split(',').filter(Boolean);
+        if (cut || (!hm && have && used.indexOf(mark) >= 0)) t = '';
+        else if (t) localStorage.setItem('reel.linkUsed', used.filter(function (x) { return x !== mark; }).concat(mark).slice(-10).join(','));
+      } catch (e) { /* ignore */ }
       var keep = !!(t || have) && !linkProblem && isIOS() && !isStandalone();
       var url = location.pathname + (keep ? '?connect=' + raw : '') + (hm ? '' : location.hash);
       history.replaceState(null, '', url);
@@ -200,6 +206,7 @@
       if (!/^#connect=/.test(location.hash || '')) return;
       var t = takeSetupLink();
       if (t) setDeviceSyncToken(t);
+      else if (linkProblem) emit('linkproblem');
     });
   } catch (e) { /* non-browser */ }
   function setDeviceSyncToken(t) {
@@ -299,13 +306,13 @@
       status: 'watchlist', rating: null, notes: '', watchedOn: '', rewatches: [], startedOn: '', progress: null, favorite: false,
       addedAt: now(), updatedAt: now(), metaAt: 0, detailsAt: 0, deleted: false, match: 'none', q: null,
       seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null,
-      startedAt: 0, epLog: {}, leftOn: '', stopped: false, rwAt: {}, uAt: null,
+      startedAt: 0, epLog: {}, fin: {}, base: null, mark: null, leftOn: '', stopped: false, rwAt: {}, uAt: null,
       lastEp: null, ended: false, airedSeasons: null, releaseDate: '',
     };
   }
-  function numMap(m, keyRe) {
+  function numMap(m, keyRe, zero) {
     var out = {};
-    if (m && typeof m === 'object') Object.keys(m).forEach(function (k) { var n = Number(m[k]); if (keyRe.test(k) && isFinite(n) && n) out[k] = n; });
+    if (m && typeof m === 'object') Object.keys(m).forEach(function (k) { var n = Number(m[k]); if (keyRe.test(k) && isFinite(n) && (n || zero)) out[k] = n; });
     return out;
   }
   // Fill missing fields / fix types on anything coming from storage, sync or a backup file.
@@ -323,10 +330,14 @@
     o.rewatches = Array.isArray(o.rewatches) ? o.rewatches.filter(isDate) : [];
     o.title = String(o.title == null ? '' : o.title); o.overview = typeof o.overview === 'string' ? o.overview : '';
     o.poster = imgPath(o.poster); o.backdrop = imgPath(o.backdrop);
-    ['year', 'runtime', 'epRuntime', 'seasons', 'episodes', 'airedSeasons'].forEach(function (k) { o[k] = posInt(o[k]); });
+    ['year', 'runtime', 'epRuntime', 'seasons', 'episodes'].forEach(function (k) { o[k] = posInt(o[k]); });
+    o.airedSeasons = o.airedSeasons === 0 ? 0 : posInt(o.airedSeasons); // 0 = nothing out yet, null = not known
     o.progress = epAt(o.progress);
     o.startedAt = Number(o.startedAt) || 0; o.stopped = !!o.stopped; o.ended = !!o.ended;
     o.epLog = numMap(o.epLog, /^(\d{4}-\d{2}|\?)$/); o.rwAt = numMap(o.rwAt, /^\d{4}-\d{2}-\d{2}$/);
+    o.fin = numMap(o.fin, /^(\d{4}-\d{2}-\d{2}|\?)$/, true); o.base = o.base === 0 ? 0 : posInt(o.base);
+    o.mark = o.mark && typeof o.mark === 'object' && isDate(o.mark.d) ? { d: o.mark.d, w: isDate(o.mark.w) ? o.mark.w : '', p: epAt(o.mark.p), b: posInt(o.mark.b) || 0, n: posInt(o.mark.n) || 0 } : null;
+    if (!o.deleted) delete o.undone;
     o.uAt = o.uAt && typeof o.uAt === 'object' ? numMap(o.uAt, /^[a-z]+$/) : null;
     o.genres = Array.isArray(o.genres) ? o.genres.filter(function (g) { return typeof g === 'string'; }) : [];
     o.seasonEps = Array.isArray(o.seasonEps) ? o.seasonEps.map(function (n) { return posInt(n) || 0; }) : [];
@@ -400,7 +411,7 @@
     if (!se.length) return null;
     if (ne && ne.date <= t && (!la || after(ne, la))) la = ne;                       // aired since the last refresh
     else if (!la && ne) la = ne.e > 1 ? { s: ne.s, e: ne.e - 1 } : { s: ne.s - 1, e: se[ne.s - 2] || 0 };
-    if (!la) { var n = it.airedSeasons || se.filter(Boolean).length; la = { s: n, e: se[n - 1] || 0 }; }
+    if (!la) { var n = it.airedSeasons != null ? it.airedSeasons : se.filter(Boolean).length; la = { s: n, e: se[n - 1] || 0 }; }
     var s = Math.min(la.s, se.length);
     return s > 0 ? { s: s, e: la.s > s ? se[s - 1] : Math.min(la.e, se[s - 1] || la.e) } : null;
   }
@@ -413,6 +424,7 @@
     var up = it.nextEp && it.nextEp.s > 0 && it.nextEp.date > t ? it.nextEp : null;
     var out = { known: !!se.length, total: se.reduce(function (a, b) { return a + b; }, 0), aired: 0, done: 0, left: null, next: null, upcoming: up,
       caughtUp: false, canFinish: false, seasonsOut: la ? la.s : (se.length ? 0 : it.seasons || 0) };
+    if (!se.length && it.detailsAt && it.airedSeasons === 0) { out.known = out.caughtUp = true; out.left = 0; return out; } // announced, nothing out yet
     if (!se.length) { out.done = p ? p.e : 0; out.next = p ? { s: p.s, e: p.e + 1 } : { s: 1, e: 1 }; return out; }
     out.aired = la ? epsUpTo(la, se) : 0;
     out.done = epsUpTo(p, se);
@@ -429,77 +441,138 @@
   }
   function seasonsOut(it) { var i = tv(it); return (i && i.seasonsOut) || (it.lastEp || it.airedSeasons != null || it.nextEp ? 0 : it.seasons || 0); }
   // Episodes seen by someone who is done with the show: everything aired in the seasons that existed when they finished it.
-  function watchedEps(it) {
+  function watchedEps(it) { var p = endPos(it); return p ? epsUpTo(p, it.seasonEps) : it.episodes || 0; }
+  function endPos(it) {
     var se = it.seasonEps || [], la = lastAired(it);
-    if (!se.length) return it.episodes || 0;
+    if (!se.length) return null;
     var n = it.seenSeasons ? Math.min(it.seenSeasons, se.length) : se.length;
     var upTo = { s: n, e: se[n - 1] || 0 };
-    return epsUpTo(la && after(upTo, la) ? la : upTo, se);
+    return la && after(upTo, la) ? la : upTo;
   }
-  // epLog: {'2026-12': 14, '?': 3} = episodes per month, so Stats can put a long show's hours in the years they were watched.
-  function logSum(log) { return Object.keys(log || {}).reduce(function (a, k) { return a + log[k]; }, 0); }
+  /* What was watched when, so Stats never moves a show's hours to another year afterwards. Four parts, added together:
+       epLog {'2026-12': 14, '?': 3}  episodes ticked off one by one, by month
+       base  12                       episodes set in one go ("this is where I am"), counted in the year the show was started
+       fin   {'2026-12-26': 5}        for each date the show was finished ('?' = no date): the episodes only that date accounts for.
+                                      A finish without an entry (older data, a rewatch from another device) stands for the whole show; -1 = the size wasn't known yet
+     mark = the last "Watched" tap (what it replaced), so tapping another list the same day takes it back completely. */
+  function finEps(it, key) { return it.fin[key] >= 0 ? it.fin[key] : watchedEps(it); }
+  function baseOf(it) {
+    if (it.base !== null) return it.base;
+    // tracked by an older version: only the position is known
+    return it.status === 'watching' && it.progress ? Math.max(0, (epsUpTo(it.progress, it.seasonEps) || it.progress.e) - (watchDates(it).length ? watchedEps(it) : 0)) : 0;
+  }
+  // {'2026': 31, '?': 7}
+  function epsByYear(it) {
+    var out = {};
+    function add(k, n) { k = k ? k.slice(0, 4) : '?'; if (n > 0) out[k] = (out[k] || 0) + n; }
+    if (it.type !== 'tv') return out;
+    Object.keys(it.epLog).forEach(function (k) { add(k, it.epLog[k]); });
+    add(it.startedOn, baseOf(it));
+    watchDates(it).forEach(function (d) { add(d, finEps(it, d)); });
+    if ('?' in it.fin || (it.status === 'watched' && !it.watchedOn)) add('?', finEps(it, '?'));
+    return out;
+  }
   function logAdd(log, key, n) {
     log = Object.assign({}, log || {});
     if (n > 0) { log[key] = (log[key] || 0) + n; return log; }
-    var keys = Object.keys(log).sort().reverse(); // taking episodes back: newest months first
+    var keys = Object.keys(log).sort(function (a, b) { return a === '?' ? 1 : b === '?' ? -1 : a < b ? 1 : -1; }); // taking episodes back: newest months first
     for (var i = 0; i < keys.length && n < 0; i++) { var d = Math.min(log[keys[i]], -n); log[keys[i]] -= d; n += d; if (!log[keys[i]]) delete log[keys[i]]; }
     return log;
   }
-  // Before a finished show is picked up again: pin the episodes that only its watch date accounted for to that month.
-  function bankEps(it) {
-    var rest = watchedEps(it) - logSum(it.epLog);
-    return rest > 0 ? logAdd(it.epLog, it.watchedOn ? it.watchedOn.slice(0, 7) : '?', rest) : it.epLog;
-  }
-
   function uniqDates(a) { return (a || []).filter(function (d, i, l) { return isDate(d) && l.indexOf(d) === i; }).sort(); }
-  // Dates, seasons and episode history that follow from a change of status or progress.
+  function watchDates(it) { return uniqDates([it.watchedOn].concat(it.rewatches || [])); }
+  // Dates, seasons and episode history that follow from a change of status, progress or dates.
   function follow(it, fields) {
-    var t = today(), isTv = it.type === 'tv';
-    if (fields.status && fields.status !== it.status) {
+    var t = today(), isTv = it.type === 'tv', to = fields.status && fields.status !== it.status ? fields.status : '', given = 'progress' in fields;
+    var known = isTv && it.seasonEps.length > 0, newRun = fields.newRun, h = null;
+    delete fields.newRun;
+    if (!to && !given && !newRun && !('watchedOn' in fields) && !('rewatches' in fields)) return; // a rating or a note: nothing to do with watching
+    if (isTv) {
+      h = { epLog: it.epLog, fin: Object.assign({}, it.fin), base: baseOf(it) };
+      if (known) watchDates(it).concat('?' in h.fin || (it.status === 'watched' && !it.watchedOn) ? '?' : []).forEach(function (k) { if (!(h.fin[k] >= 0)) h.fin[k] = watchedEps(it); });
+      else if (it.status === 'watched' && !it.watchedOn && !('?' in h.fin)) h.fin['?'] = -1;
+    }
+    if (known && it.base === null && it.status === 'watched' && !to && !given) fields.progress = endPos(it);
+    // the episodes set in one go belong to the run that ends here
+    function endRun() { if (h.base) h.epLog = logAdd(h.epLog, it.startedOn ? it.startedOn.slice(0, 7) : '?', h.base); h.base = 0; }
+    function setPos(p) { if (!given) fields.progress = p; }
+
+    if (to) {
       if (!('stopped' in fields)) fields.stopped = false;
-      if (it.status === 'watched') {
-        fields.leftOn = t;
-        if (isTv && !('epLog' in fields)) fields.epLog = bankEps(it);
-      }
-      if (fields.status === 'watched' && !('watchedOn' in fields)) {
-        if (!it.watchedOn) fields.watchedOn = t;
-        else if (it.watchedOn !== t && it.leftOn !== t) { // seen again on a later day (same day = just a wrong tap)
-          fields.watchedOn = t;
-          if (!isTv && !('rewatches' in fields)) fields.rewatches = (it.rewatches || []).concat(it.watchedOn);
+      var mk = it.mark, takeBack = it.status === 'watched' && !newRun && mk && mk.d === t && (it.watchedOn === t || !it.watchedOn) && !('watchedOn' in fields);
+      if (takeBack) { // marked watched today and moved on today: it was a wrong tap
+        var key = it.watchedOn || '?';
+        fields.rewatches = uniqDates(it.rewatches); fields.watchedOn = fields.rewatches.pop() || ''; fields.mark = null;
+        if (isTv) {
+          h.fin[key] = Math.max(0, h.fin[key] - mk.n);
+          if (!h.fin[key]) delete h.fin[key];
+          h.base = mk.b; setPos(mk.p);
         }
+      } else if (it.status === 'watched') fields.leftOn = t;
+
+      if (to === 'watched') {
+        // seasons that are out now count as seen
+        var out = isTv ? seasonsOut(it) : 0;
+        if (out && !('seenSeasons' in fields)) fields.seenSeasons = Math.max(out, it.seenSeasons || 0);
+        var end = known ? endPos(Object.assign({}, it, { seenSeasons: fields.seenSeasons || it.seenSeasons })) : null;
+        if (it.leftOn !== t || (!it.watchedOn && !(h && '?' in h.fin)) || 'watchedOn' in fields) { // back to Watched the day it was moved away: nothing new was seen
+          var day = 'watchedOn' in fields ? fields.watchedOn : t, n = 0;
+          if (it.watchedOn && it.watchedOn !== day && !('rewatches' in fields)) fields.rewatches = it.rewatches.concat(it.watchedOn).filter(function (d) { return d !== day; });
+          fields.watchedOn = day;
+          if (isTv) {
+            n = known ? Math.max(0, epsUpTo(end, it.seasonEps) - epsUpTo(it.progress, it.seasonEps)) : it.progress ? 0 : -1;
+            h.fin[day || '?'] = Math.max(0, h.fin[day || '?'] || 0) + n;
+          }
+          fields.mark = { d: t, w: it.watchedOn, p: it.progress, b: h ? h.base : 0, n: Math.max(0, n) };
+        }
+        if (end) setPos(end);
       }
-      if (fields.status === 'watching') {
+
+      if (to === 'watching') {
         if (!('startedOn' in fields) && !it.startedOn) fields.startedOn = t;
         fields.startedAt = now();
-      }
-      // new-season alerts: remember how many seasons were out when the show was finished / started
-      if (isTv && !('seenSeasons' in fields)) {
-        var out = seasonsOut(it);
-        if (fields.status === 'watched' && out) fields.seenSeasons = Math.max(out, it.seenSeasons || 0);
-        else if (fields.status === 'watching' && !it.seenSeasons && out) fields.seenSeasons = out;
-      }
-      // Picking a finished show back up: continue after what was already seen.
-      if (isTv && it.status === 'watched' && fields.status === 'watching' && !('progress' in fields)) {
-        var se = it.seasonEps || [], info = tv(it), seen = Math.min(it.seenSeasons || 0, se.length);
-        if (seen && info.seasonsOut > seen) {
-          if (epsUpTo(it.progress, se) < epsUpTo({ s: seen, e: se[seen - 1] }, se)) fields.progress = { s: seen, e: se[seen - 1] };
-        } else if (!it.progress && info.known && !it.ended) {
-          var la = lastAired(it);
-          if (la && (la.e < se[la.s - 1] || info.upcoming)) fields.progress = { s: la.s, e: la.e };
+        if (isTv && !('seenSeasons' in fields) && !it.seenSeasons && seasonsOut(it)) fields.seenSeasons = seasonsOut(it);
+        // Picking a finished show back up
+        if (known && !takeBack && !given && (watchDates(it).length || '?' in h.fin)) {
+          var seen = endPos(it), p = it.progress, all = epsUpTo(seen, it.seasonEps);
+          if (it.status === 'watched' && (!p || it.base === null)) p = seen; // finished without a place noted, or with one an older version left behind
+          if (epsUpTo(p, it.seasonEps) >= all) {
+            if (tv(Object.assign({}, it, { progress: p })).left || !it.ended) setPos(p); // more to come: go on after what was seen
+            else { endRun(); setPos(null); if (it.startedOn && !('startedOn' in fields)) fields.startedOn = t; } // it's over, so this is a rewatch
+          }
         }
       }
     }
-    if (isTv && 'progress' in fields) {
+
+    if (newRun && isTv) endRun();
+    else if (isTv && given) {
       var np = epAt(fields.progress);
       if (!('stopped' in fields)) fields.stopped = false;
-      if (np && np.s > (it.seenSeasons || 0) && !('seenSeasons' in fields)) fields.seenSeasons = np.s;
-      if (!('epLog' in fields)) {
-        var a = epsUpTo(it.progress, it.seasonEps), b = epsUpTo(np, it.seasonEps);
-        var n = a === null || b === null ? (np && it.progress && np.s === it.progress.s ? np.e - it.progress.e : np && np.e === 1 ? 1 : 0) : b - a;
-        // a big jump from nothing means "this is where I am", not "I watched all of this today"
-        if (n < 0 || n === 1 || (it.progress && n <= 30)) fields.epLog = logAdd(it.epLog, t.slice(0, 7), n);
-      }
+      fields.leftOn = '';
+      if (known && np && np.e && np.s > (it.seenSeasons || 0) && !('seenSeasons' in fields)) fields.seenSeasons = np.s;
+      var a = epsUpTo(it.progress, it.seasonEps), b = epsUpTo(np, it.seasonEps);
+      var k = a === null || b === null ? (np && it.progress && np.s === it.progress.s ? np.e - it.progress.e : np && !it.progress ? np.e : np ? 1 : 0) : b - a;
+      if (k < 0) { var fromBase = Math.min(h.base, -k); h.base -= fromBase; h.epLog = logAdd(h.epLog, '', k + fromBase); }
+      else if (k === 1 || (it.progress && k <= 30)) h.epLog = logAdd(h.epLog, t.slice(0, 7), k);
+      // a big jump means "this is where I am", not "I watched all of this today"
+      else if (!it.progress || !it.startedOn || it.startedOn.slice(0, 4) === t.slice(0, 4)) h.base += k;
+      else h.epLog = logAdd(h.epLog, t.slice(0, 7), k);
     }
+
+    // a watch date was changed, added or removed: its episodes go with it
+    if (isTv && !to && ('watchedOn' in fields || 'rewatches' in fields)) {
+      var was = watchDates(it), is = uniqDates(['watchedOn' in fields ? fields.watchedOn : it.watchedOn].concat('rewatches' in fields ? fields.rewatches : it.rewatches));
+      var gone = was.filter(function (d) { return is.indexOf(d) < 0; }), added = is.filter(function (d) { return was.indexOf(d) < 0; });
+      if (!gone.length && added.length && '?' in h.fin && it.status === 'watched' && !it.watchedOn) gone = ['?'];
+      gone.forEach(function (d, i) {
+        var v = h.fin[d], dest = added[i] || (!is.length && it.status === 'watched' ? '?' : '');
+        delete h.fin[d];
+        if (dest) { if (v !== undefined) h.fin[dest] = dest === '?' && h.fin['?'] > 0 && v > 0 ? h.fin['?'] + v : v; }
+        else if (known && v > 0 && v < watchedEps(it)) h.epLog = logAdd(h.epLog, '?', v); // part of the only viewing: still seen, just not then
+      });
+      added.slice(gone.length).forEach(function (d) { if (known) h.fin[d] = watchedEps(it); });
+    }
+    if (isTv && !('epLog' in fields)) Object.assign(fields, h);
   }
   function clocks(it) {
     var u = Number(it.updatedAt) || 0, m = it.uAt, out = {}, max = 0;
@@ -516,12 +589,13 @@
     delete fields.id; delete fields.uAt;
     if ('rating' in fields) fields.rating = normRating(fields.rating);
     if (!(opts && opts.exact)) follow(it, fields);
+    delete fields.newRun;
     var t = Math.max(now(), (it.updatedAt || 0) + 1);
-    if ('rewatches' in fields) {
-      fields.rewatches = uniqDates(fields.rewatches);
-      var was = it.rewatches || [], rw = Object.assign({}, it.rwAt);
-      fields.rewatches.forEach(function (d) { if (was.indexOf(d) < 0) rw[d] = t; });
-      was.forEach(function (d) { if (fields.rewatches.indexOf(d) < 0) rw[d] = -t; });
+    if ('rewatches' in fields || 'watchedOn' in fields) {
+      if ('rewatches' in fields) fields.rewatches = uniqDates(fields.rewatches);
+      var was = watchDates(it), is = watchDates(Object.assign({}, it, fields)), rw = Object.assign({}, it.rwAt);
+      is.forEach(function (d) { if (was.indexOf(d) < 0) rw[d] = t; });
+      was.forEach(function (d) { if (is.indexOf(d) < 0) rw[d] = -t; });
       fields.rwAt = rw;
     }
     var metaTouched = META_FIELDS.some(function (f) { return f in fields; });
@@ -538,17 +612,10 @@
     return it;
   }
   // Undo: snapshot(id) before a change, restore(id, snap) to put status, dates, rewatches and progress back exactly.
-  // Watch a show again from the first episode. The earlier run stays on record: dated runs as an earlier watch, undated ones as episodes.
+  // Watch a show again from the first episode. What was watched before stays on record.
   function startOver(id) {
     var it = get(id);
-    if (!it || it.type !== 'tv') return undefined;
-    var fields = { status: 'watching', progress: null, startedOn: today(), stopped: false };
-    if (it.watchedOn) Object.assign(fields, { rewatches: (it.rewatches || []).concat(it.watchedOn), watchedOn: '', epLog: {} });
-    else {
-      var seen = it.status === 'watched' ? watchedEps(it) : epsUpTo(it.progress, it.seasonEps) || 0;
-      fields.epLog = logAdd(it.epLog, '?', Math.max(0, seen - logSum(it.epLog)));
-    }
-    return patch(id, fields);
+    return it && it.type === 'tv' ? patch(id, { status: 'watching', progress: null, startedOn: today(), stopped: false, newRun: true }) : undefined;
   }
   function snapshot(id, whole) {
     var it = get(id), o = {};
@@ -800,6 +867,7 @@
     s.unmatched = l.filter(function (i) { return i.match === 'none'; }).length;
     return s;
   }
+  var importAgain = false;
   function runImport(opts) {
     opts = opts || {};
     if (importPromise) return importPromise;
@@ -819,8 +887,9 @@
       var id = queue.shift();
       return matchItem(id).catch(function (e) {
         if (e && e.status === 401) fatal = e; else { failed++; warn('match failed', id, e && e.message); }
-      }).then(function () {
-        importState_.done = Math.min(total, importState_.done + 1);
+        return false;
+      }).then(function (ok) {
+        if (ok !== false) importState_.done = Math.min(total, importState_.done + 1);
         emit('import', importState());
         return worker();
       });
@@ -837,6 +906,8 @@
       importPromise = null;
       emit('import', importState());
       emit('change', { batch: true, import: true });
+      if (failed && importAgain) setTimeout(runImport, 0); // the connection came back halfway
+      importAgain = false;
       if (!fatal) enrichAll();
       return importState();
     }, function (e) {
@@ -855,6 +926,7 @@
   function epRuntimeOf(j) {
     var e = (j.episode_run_time || []).filter(function (n) { return n > 0; });
     if (e.length) return e[0];
+    // one episode's length: good enough when nothing is known, but a long finale must not replace a typical length
     var le = j.last_episode_to_air && j.last_episode_to_air.runtime;
     var ne = j.next_episode_to_air && j.next_episode_to_air.runtime;
     return le || ne || null;
@@ -863,7 +935,7 @@
   function airedSeasonsOf(j) {
     var le = j.last_episode_to_air, t = today();
     if (le && le.season_number > 0) return le.season_number;
-    return (j.seasons || []).filter(function (x) { return x.season_number > 0 && x.episode_count > 0 && (!x.air_date || x.air_date <= t); }).length;
+    return (j.seasons || []).filter(function (x) { return x.season_number > 0 && x.episode_count > 0 && (x.air_date || j.first_air_date || '9') <= t; }).length;
   }
   function lastEpOf(j) {
     var n = j.last_episode_to_air;
@@ -902,6 +974,7 @@
     if (type === 'movie') { m.runtime = j.runtime || null; m.releaseDate = releaseOf(j); }
     else {
       m.epRuntime = epRuntimeOf(j); m.seasons = j.number_of_seasons || null; m.episodes = j.number_of_episodes || null;
+      m.guessedRuntime = !(j.episode_run_time || []).some(function (n) { return n > 0; });
       m.seasonEps = seasonData(j);
       m.nextEp = nextEpOf(j); m.lastEp = lastEpOf(j); m.airedSeasons = airedSeasonsOf(j);
       m.ended = /^(ended|canceled|cancelled)$/i.test(j.status || '');
@@ -916,7 +989,8 @@
     var cur = items[id];
     if (!cur) return;
     if (cur.type === 'movie' && !m.runtime && cur.runtime) delete m.runtime;
-    if (cur.type === 'tv' && !m.epRuntime && cur.epRuntime) delete m.epRuntime;
+    if (cur.type === 'tv' && cur.epRuntime && (!m.epRuntime || m.guessedRuntime)) delete m.epRuntime;
+    delete m.guessedRuntime;
     // seenSeasons: the season count known when the show was imported / marked watched or watching
     if (cur.type === 'tv' && m.airedSeasons && cur.status !== 'watchlist') {
       if (cur.seenSeasons == null) m.seenSeasons = m.airedSeasons;
@@ -929,6 +1003,19 @@
       else if (!m.streamIds.length) m.streamSince = 0;
     }
     metaUpdate(id, m);
+    // Marked watched before the season sizes were known (straight from search): note what that covered, now that they are.
+    cur = items[id];
+    if (cur.type === 'tv' && cur.status === 'watched' && cur.mark && cur.seasonEps.length) {
+      var k = cur.watchedOn || '?';
+      if (cur.fin[k] === -1) {
+        var f = Object.assign({}, cur.fin); f[k] = watchedEps(cur);
+        // not something the user did: just past that tap, so any later change on another device still wins
+        var c = clocks(cur);
+        c.watch++;
+        Object.assign(cur, { fin: f, mark: Object.assign({}, cur.mark, { n: f[k] }), progress: cur.progress || endPos(cur), uAt: c, updatedAt: Math.max(cur.updatedAt, c.watch) });
+        saveNow(); emitChangeSoon(); scheduleSync();
+      }
+    }
   }
   function applyDetailsToItem(type, tmdbId, j) {
     var it = findByTmdb(type, tmdbId);
@@ -993,12 +1080,17 @@
     var ex = findByTmdb(type, result.tmdbId);
     if (ex) { if (status && ex.status !== status) patch(ex.id, { status: status }); return items[ex.id]; }
     var gone = findRemoved(type, result.tmdbId);
-    if (gone) { patch(gone.id, { deleted: false, status: status, addedAt: now() }); enrichOne(gone.id, true); return items[gone.id]; }
+    if (gone) {
+      // back on the list with its old rating, notes and dates; "watched" now is a new watch, as for any title
+      patch(gone.id, { deleted: false, addedAt: now() });
+      if (gone.status === status && status === 'watched') patch(gone.id, { status: 'watchlist' }, { exact: true });
+      patch(gone.id, { status: status }); enrichOne(gone.id, true); return items[gone.id]; }
     var id = type + '-' + result.tmdbId, base = id, n = 2;
     while (has(items, id)) id = base + '-' + n++; // that id belongs to an entry that was matched to another title since
     var it = blankItem(id), t = now();
     Object.assign(it, metaFromResult(Object.assign({}, result, { type: type })), { match: 'ok', status: status });
-    if (status === 'watched') it.watchedOn = today();
+    if (status === 'watched') { it.watchedOn = today(); it.mark = { d: today(), w: '', p: null, b: 0, n: 0 }; if (type === 'tv') it.fin[today()] = -1; }
+    it.base = 0;
     if (status === 'watching') { it.startedOn = today(); it.startedAt = t; }
     it.addedAt = it.updatedAt = it.metaAt = t;
     // only the status is new information: a rating or note another device already has must win over these blanks
@@ -1020,7 +1112,8 @@
     var m = metaFromResult(result);
     Object.assign(m, { match: 'ok', runtime: null, epRuntime: null, seasons: null, episodes: null, seasonEps: [], imdbId: null, detailsAt: 0,
       seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null, lastEp: null, ended: false, airedSeasons: null });
-    if (!same) { m.progress = null; m.epLog = {}; }
+    if (!same) { m.progress = null; m.epLog = {}; m.fin = {}; m.base = 0; m.mark = null; }
+    m.matchAt = Math.max(now(), (it.matchAt || 0) + 1);
     delete importFailed[id]; saveImportMeta();
     var r = patch(id, m, { exact: true });
     enrichOne(id);
@@ -1189,8 +1282,10 @@
     }
     if (!hasTmdb()) return Promise.resolve([]);
     var p = Promise.all(['movie', 'tv'].map(function (t) {
-      return tmdb('/watch/providers/' + t, { watch_region: region }).then(function (j) { return j.results || []; }, function (e) { warn('providers', t, e && e.message); return []; });
+      return tmdb('/watch/providers/' + t, { watch_region: region }).then(function (j) { return j.results || []; }, function (e) { warn('providers', t, e && e.message); return null; });
     })).then(function (r) {
+      if (!r[0] && !r[1]) { provListMem = null; throw new Error('Couldn’t load the services'); }
+      r = [r[0] || [], r[1] || []];
       var best = {};
       r[0].concat(r[1]).forEach(function (x) {
         if (!x.provider_id) return;
@@ -1236,9 +1331,9 @@
         }
       }
       if (i.type === 'tv' && ne && away >= 0 && away <= 14 && (i.status !== 'watchlist' || ne.e === 1)) {
-        var when = dayLabel(ne.date), cap = when.charAt(0).toUpperCase() + when.slice(1);
+        var when = dayLabel(ne.date);
         out.push({ id: 'episode:' + i.id + ':' + ne.s + 'x' + ne.e, kind: 'episode', itemId: i.id, date: ne.date, s: ne.s, e: ne.e,
-          text: ne.e === 1 ? i.title + ': ' + (ne.s === 1 ? 'Premieres ' : 'Season ' + ne.s + ' premieres ') + when : i.title + ': New episode ' + cap, at: parseLocal(ne.date), days: away });
+          text: ne.e === 1 ? i.title + ': ' + (ne.s === 1 ? 'Premieres ' : 'Season ' + ne.s + ' premieres ') + when : i.title + ': New episode ' + when, at: parseLocal(ne.date), days: away });
       }
       if (i.status !== 'watchlist') return;
       if (i.type === 'movie' && i.releaseDate) {
@@ -1333,6 +1428,12 @@
   }
   function mergeItem(L, R, preferRemoteOnTie) {
     L = sanitize(Object.assign({}, L)); R = sanitize(Object.assign({}, R));
+    // last edited by the older app: its list of dates is right, its marks are stale
+    [L, R].forEach(function (x) {
+      if (!x.uAt || x.updatedAt <= Math.max.apply(null, [0].concat(Object.keys(x.uAt).map(function (k) { return x.uAt[k]; })))) return;
+      var now_ = watchDates(x);
+      Object.keys(x.rwAt).forEach(function (d) { var v = x.rwAt[d], on = now_.indexOf(d) >= 0; if (on && v < 0) x.rwAt[d] = x.updatedAt; else if (!on && v > 0) x.rwAt[d] = -x.updatedAt; });
+    });
     var cl = clocks(L), cr = clocks(R), c = {}, out = {}, side = {};
     var rM = R.metaAt, lM = L.metaAt;
     // fields this version doesn't know (written by a newer one) are carried along
@@ -1346,32 +1447,42 @@
       side[g] = W; c[g] = Math.max(cl[g], cr[g]);
       GROUPS[g].forEach(function (f) { out[f] = clone(W[f]); });
     });
-    var O = side.watch === L ? R : L;
+    var O = side.watch === L ? R : L, bump = 0;
+    function rwKeep(x) { var o = {}; o[x.watchedOn] = c.watch; return o; }
     // seenSeasons may be filled in by a background refresh, which has no clock of its own
-    if (cl.watch === cr.watch) out.seenSeasons = Math.max(L.seenSeasons || 0, R.seenSeasons || 0) || null;
+    if (cl.watch === cr.watch) out.seenSeasons = (rM > lM ? R.seenSeasons || L.seenSeasons : lM > rM ? L.seenSeasons || R.seenSeasons : Math.max(L.seenSeasons || 0, R.seenSeasons || 0)) || null;
     else if (!out.seenSeasons) out.seenSeasons = O.seenSeasons;
     // A title added here as new while another device already had it (this one hadn't synced yet): keep that history.
     var W2 = side.watch;
     if (W2.uAt && W2.uAt.watch === W2.addedAt && !O.deleted && clocks(O).life < W2.addedAt && O.status !== 'watchlist') {
       if (W2.status === 'watchlist') GROUPS.watch.forEach(function (f) { out[f] = clone(O[f]); });
-      else if (W2.status === 'watched' && O.watchedOn && O.watchedOn < W2.watchedOn && O.type === 'movie') out.rewatches = out.rewatches.concat(O.watchedOn);
-      out.addedAt = O.addedAt;
+      else if (W2.status === 'watched' && O.watchedOn && O.watchedOn < W2.watchedOn && O.type === 'movie') (side.watch === L ? R : L).rwAt = Object.assign(rwKeep(O), O.rwAt);
+      out.addedAt = O.addedAt; c.watch++; c.life++; bump = 1;
     }
     // rewatches: each date on its own, so one logged on each device both survive
     var rw = {}, dates = {}, src = side.rewatch;
-    [L, R].forEach(function (x) { x.rewatches.concat(Object.keys(x.rwAt)).forEach(function (d) { dates[d] = 1; }); });
+    [L, R].forEach(function (x) { watchDates(x).concat(Object.keys(x.rwAt)).forEach(function (d) { dates[d] = 1; }); });
     out.rewatches = uniqDates(out.rewatches.concat(Object.keys(dates)).filter(function (d) {
       var a = L.rwAt[d] || 0, b = R.rwAt[d] || 0, v = Math.abs(b) > Math.abs(a) ? b : a;
       if (v) { rw[d] = v; return v > 0; }
       return src.rewatches.indexOf(d) >= 0 || !dates[d];
-    }));
+    })).filter(function (d) { return d !== out.watchedOn; });
+    if (out.watchedOn && rw[out.watchedOn] < 0) out.watchedOn = out.rewatches.pop() || ''; // taken off on the other device
+    if (out.watchedOn && out.rewatches.length && out.rewatches[out.rewatches.length - 1] > out.watchedOn) {
+      out.rewatches = uniqDates(out.rewatches.concat(out.watchedOn)); out.watchedOn = out.rewatches.pop();
+    }
     out.rwAt = rw;
+    // each date brings its episodes along
+    var fin = {};
+    watchDates(out).concat('?').forEach(function (d) { var a = out.fin[d], b = O.fin[d], v = a === undefined || (a < 0 && b >= 0) ? b : a; if (v !== undefined && (d !== '?' || a !== undefined)) fin[d] = v; });
+    out.fin = fin;
     // edited after it was deleted on the other device: the edit wins
     if (out.deleted && GROUP_KEYS.some(function (g) { return g !== 'life' && c[g] > c.life; })) out.deleted = false;
-    var metaW = rM > lM || (!L.tmdbId && R.tmdbId && rM >= lM) ? R : lM > rM || (!R.tmdbId && L.tmdbId) ? L : tieWinner(L, R, META_FIELDS, preferRemoteOnTie);
+    var mL = L.matchAt || 0, mR = R.matchAt || 0;
+    var metaW = mR > mL ? R : mL > mR ? L : rM > lM || (!L.tmdbId && R.tmdbId && rM >= lM) ? R : lM > rM || (!R.tmdbId && L.tmdbId) ? L : tieWinner(L, R, META_FIELDS, preferRemoteOnTie);
     META_FIELDS.forEach(function (f) { out[f] = clone(metaW[f]); });
-    out.id = L.id;
-    out.updatedAt = Math.max(L.updatedAt, R.updatedAt);
+    out.id = L.id; if (mL || mR) out.matchAt = Math.max(mL, mR);
+    out.updatedAt = Math.max(L.updatedAt, R.updatedAt, bump ? Math.max(c.watch, c.life) : 0);
     out.uAt = L.uAt || R.uAt ? c : null;
     out.metaAt = Math.max(lM, rM);
     return sanitize(out);
@@ -1400,6 +1511,7 @@
         if (/^seed-/.test(l[x].id)) continue; // two rows of the original import: more likely a wrong match than a duplicate
         var K = items[l[0].id], D = l[x], t = Math.max(K.updatedAt, D.updatedAt) + 1;
         var m = mergeItem(K, Object.assign({}, D, { id: K.id }));
+        if (m.status === 'watchlist' && (K.status !== 'watchlist' || D.status !== 'watchlist')) GROUPS.watch.forEach(function (f) { m[f] = clone((K.status !== 'watchlist' ? K : D)[f]); });
         if (!m.rating) m.rating = K.rating || D.rating;
         if (K.notes && D.notes && K.notes !== D.notes) m.notes = K.notes + '\n\n' + D.notes; else m.notes = K.notes || D.notes;
         m.favorite = K.favorite || D.favorite;
@@ -1449,14 +1561,15 @@
       if (r.status === 401) throw ghErr('Token rejected', 401);
       if (!r.ok) {
         return r.json().catch(function () { return {}; }).then(function (j) {
-          var m = r.status === 403 && /rate limit/i.test((j && j.message) || '') ? 'GitHub is busy, will try again soon' : r.status === 403 ? 'The sync token can’t open your library'
+          var busy = r.status === 429 || (r.status === 403 && /rate limit/i.test((j && j.message) || ''));
+          var m = busy ? 'GitHub is busy, will try again soon' : r.status === 409 ? 'Another device was saving at the same moment. Try again in a minute' : r.status === 403 ? 'The sync token can’t open your library'
             : r.status >= 500 ? 'GitHub is having problems, will try again soon' : (j && j.message) || ('GitHub error ' + r.status);
-          throw ghErr(m, r.status);
+          throw ghErr(m, busy ? 429 : r.status);
         });
       }
       if (r.status === 204) return null;
       return opts.raw ? r.text() : r.json();
-    }, function (e) { throw ghErr('Offline — will retry', 0); });
+    }, function (e) { throw ghErr('Offline, will try again', 0); });
   }
   function payload() {
     // settings carry only the user's own overrides (never config.js values)
@@ -1468,6 +1581,8 @@
       items: items,
     };
   }
+  function norm(it) { return stable(Object.assign({}, it, { uAt: clocks(it) })); }
+  function sameIds(a, b) { return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(function (k) { return has(b, k) && b[k] && typeof b[k] === 'object'; }); }
   // Merge a remote library document into local state (items by per-item clocks + tombstones, synced keys).
   // Returns {changed, differs (local now has something remote lacks), after (post-write hook)}.
   function applyRemote(remote) {
@@ -1480,7 +1595,8 @@
       var v = cfgStr(rs[k]);
       if (adopt ? v !== settingsObj[k] : (v && !settingsObj[k] && !settingsObj.keysAt)) sp[k] = v;
     });
-    if ((Number(rs.svcAt) || 0) > (settingsObj.svcAt || 0)) { sp.myServices = rs.myServices; sp.svcAt = Number(rs.svcAt); }
+    var rSvc = Number(rs.svcAt) || 0, lSvc = settingsObj.svcAt || 0;
+    if (rSvc > lSvc || (rSvc === lSvc && stable(normServices(rs.myServices)) > stable(settingsObj.myServices) && normServices(rs.myServices).length >= settingsObj.myServices.length) || (rSvc === lSvc && normServices(rs.myServices).length > settingsObj.myServices.length)) { sp.myServices = rs.myServices; sp.svcAt = Number(rs.svcAt); }
     // alerts dismissed on another device
     var dm = dismissedMap(), rd = remote.dismissed && typeof remote.dismissed === 'object' ? remote.dismissed : {}, dn = 0;
     Object.keys(rd).forEach(function (k) { var t = Number(rd[k]) || 0; if (t > (Number(dm[k]) || 0) && now() - t < 365 * DAY) { dm[k] = t; dn++; } });
@@ -1491,7 +1607,7 @@
     var mine = payload();
     var rsCmp = { tmdbKey: rs.tmdbKey || '', omdbKey: rs.omdbKey || '', region: rs.region || 'US', at: Number(rs.at) || 0, myServices: rs.myServices || [], svcAt: Number(rs.svcAt) || 0 };
     var dmNew = Object.keys(dm).some(function (k) { return dm[k] > (Number(rd[k]) || 0); });
-    var differs = stable(mine.items) !== stable(rItems) || stable(mine.settings) !== stable(rsCmp) || dmNew;
+    var differs = sameIds(items, rItems) === false || Object.keys(items).some(function (id) { return norm(items[id]) !== norm(sanitize(Object.assign({}, rItems[id], { id: id }))); }) || stable(mine.settings) !== stable(rsCmp) || dmNew;
     return { changed: changed, differs: differs, after: function () { if (changed && hasTmdb()) { runImport(); enrichAll(); } } };
   }
 
@@ -1627,7 +1743,7 @@
     }, function (e) {
       forceWrite = false;
       warn('sync', e && e.message);
-      setSyncState({ status: 'error', error: e && e.status === 401 ? 'Token rejected' : (e && e.message) || 'Sync failed', code: (e && e.status) || 0 });
+      setSyncState({ status: 'error', error: e && e.status === 401 ? 'Token rejected' : e && e.status === undefined ? 'The connection was cut off, will try again' : (e && e.message) || 'Sync failed', code: (e && e.status) || 0 });
     }).then(function () {
       syncPromise = null;
       if (syncAgain) { syncAgain = false; return sync(); }
@@ -1638,16 +1754,12 @@
   function ghConnect(token) {
     token = String(token || '').trim();
     if (!token) return Promise.reject(new Error('Paste a GitHub token first'));
-    setSyncState({ status: 'busy', error: '' });
     return findGist(token).then(function (id) {
       setSettings({ ghToken: token, gistId: id || '' });
       return sync();
     }, function (e) {
       var msg = e.status === 401 ? 'Token rejected' : e.status === 403 || e.status === 404 ? 'Token needs the “gist” scope' : e.message;
-      setSyncState({ status: syncProvider() ? 'error' : 'off', error: msg });
-      syncState_.error = msg;
-      emit('sync', Object.assign(syncState(), { status: 'error', error: msg }));
-      throw new Error(msg);
+      throw new Error(msg); // whatever was syncing before still is
     }).then(function (st) {
       if (st && st.status === 'error') throw new Error(st.error || 'Sync failed');
       return st;
@@ -1692,15 +1804,15 @@
       var R = sanitize(Object.assign({}, b.map[id])), L = get(id) || findByTmdb(R.type, R.tmdbId);
       if (R.deleted) return;
       p.total++;
-      if (!L) p.missing++;
+      if (!L || (L.deleted && L.undone)) p.missing++;
       else if (L.deleted) p.removed++;
-      else if (['status', 'rating', 'notes', 'watchedOn', 'rewatches', 'progress', 'favorite'].some(function (f) { return stable(L[f]) !== stable(R[f]); })) p.changed++;
+      else if (['status', 'rating', 'notes', 'watchedOn', 'rewatches', 'startedOn', 'progress', 'favorite', 'stopped', 'type', 'tmdbId'].some(function (f) { return stable(L[f]) !== stable(R[f]); })) p.changed++;
     });
     return p;
   }
   // mode 'merge' (default): add what's missing, newer edits win. mode 'replace': titles in the backup go back to how they were in it.
   function importJSON(text, mode) {
-    var b = parseBackup(text), map = b.map, t = now(), replace = mode === 'replace';
+    var b = parseBackup(text), map = b.map, t = now(), replace = mode === 'replace', before = clone(items);
     Object.keys(map).forEach(function (id) {
       var R = map[id], L = get(id);
       if (replace) {
@@ -1710,17 +1822,22 @@
         L = twin || L;
         var next = L ? Object.assign({}, L) : R;
         USER_FIELDS.forEach(function (f) { next[f] = clone(R[f]); });
-        if (L && R.metaAt >= L.metaAt && R.tmdbId) META_FIELDS.forEach(function (f) { next[f] = clone(R[f]); });
+        var other = L && (R.tmdbId !== L.tmdbId || R.type !== L.type);
+        if (L && R.tmdbId && (other || R.metaAt >= L.metaAt)) META_FIELDS.forEach(function (f) { next[f] = clone(R[f]); });
+        if (other) { next.matchAt = next.metaAt = t; }
         next.deleted = false; next.uAt = {}; next.rwAt = {};
         next.updatedAt = Math.max(t, ((L && L.updatedAt) || 0) + 1);
         // dates that are here but not in the backup must not come back from another device
-        ((L && L.rewatches) || []).forEach(function (d) { if (next.rewatches.indexOf(d) < 0) next.rwAt[d] = -next.updatedAt; });
-        next.rewatches.forEach(function (d) { next.rwAt[d] = next.updatedAt; });
+        (L ? watchDates(L) : []).forEach(function (d) { if (watchDates(next).indexOf(d) < 0) next.rwAt[d] = -next.updatedAt; });
+        watchDates(next).forEach(function (d) { next.rwAt[d] = next.updatedAt; });
         GROUP_KEYS.forEach(function (g) { next.uAt[g] = next.updatedAt; });
         items[next.id] = sanitize(next);
         return;
       }
-      if (!L) { items[id] = sanitize(Object.assign({ updatedAt: t }, R)); return; }
+      if (R.deleted) return; // filling in what's missing never removes anything
+      if (!L || (L.deleted && L.undone)) {
+        items[id] = sanitize(Object.assign({ updatedAt: t }, R, L ? { updatedAt: Math.max(t, L.updatedAt + 1), uAt: null } : {})); return;
+      }
       var m = mergeItem(L, R, true);
       var touched = GROUP_KEYS.filter(function (g) { return GROUPS[g].some(function (f) { return stable(L[f]) !== stable(m[f]); }); });
       if (touched.length) { // explicit import: make it win on other devices too
@@ -1737,26 +1854,31 @@
     if (/^[A-Z]{2}$/.test(s.region || '') && !settingsObj.keysAt) sp.region = s.region;
     if (Array.isArray(s.myServices) && s.myServices.length && !settingsObj.myServices.length) sp.myServices = s.myServices;
     lsSet('reel.seeded', '1');
+    if (storageProblem_ === 'corrupt') setStorageProblem('');
     saveNow();
     if (Object.keys(sp).length) setSettings(sp);
     emit('change', { batch: true, importJSON: true });
     scheduleSync();
     if (hasTmdb()) setTimeout(function () { runImport(); }, 0);
-    return b.count;
+    return Object.keys(items).filter(function (id) { return !before[id] || stable(before[id]) !== stable(items[id]); }).length;
   }
   // For the Undo after a restore.
   function libraryCopy() { return clone(items); }
-  function putLibrary(copy) {
+  // Takes the restore back: before/after = the library around it. Whatever changed since (sync, edits) is left alone.
+  function putLibrary(before, after) {
     var t = now();
-    Object.keys(items).concat(Object.keys(copy)).forEach(function (id) {
-      var was = has(copy, id) ? copy[id] : null, cur = get(id);
-      if (was && cur && stable(was) === stable(cur)) return;
+    Object.keys(after).forEach(function (id) {
+      var was = has(before, id) ? before[id] : null, cur = get(id);
+      if (!cur || (was && stable(was) === stable(after[id]))) return;
+      var same = cur.updatedAt === after[id].updatedAt;
+      if (!same) return;
       var o = Object.assign({}, was || cur);
-      o.updatedAt = Math.max(t, ((cur && cur.updatedAt) || 0) + 1);
-      if (!was) o.deleted = true;
+      o.updatedAt = Math.max(t, (cur.updatedAt || 0) + 1);
+      if (!was) { o.deleted = true; o.undone = true; }
+      if (was && was.tmdbId !== cur.tmdbId) o.matchAt = o.metaAt = o.updatedAt;
       o.uAt = {}; GROUP_KEYS.forEach(function (g) { o.uAt[g] = o.updatedAt; });
-      o.rwAt = {}; ((cur && cur.rewatches) || []).forEach(function (d) { if ((o.rewatches || []).indexOf(d) < 0) o.rwAt[d] = -o.updatedAt; });
-      (o.rewatches || []).forEach(function (d) { o.rwAt[d] = o.updatedAt; });
+      o.rwAt = {}; watchDates(cur).forEach(function (d) { if (watchDates(o).indexOf(d) < 0) o.rwAt[d] = -o.updatedAt; });
+      watchDates(o).forEach(function (d) { o.rwAt[d] = o.updatedAt; });
       items[id] = sanitize(o);
     });
     saveNow(); emit('change', { batch: true }); scheduleSync();
@@ -1804,7 +1926,7 @@
       else { saveNow(); if (syncTimer) sync(); } // leaving the app: send what's waiting now, there may be no "later"
     });
     window.addEventListener('pagehide', saveNow);
-    window.addEventListener('online', function () { if (syncProvider()) sync(); if (importState_.error) runImport(); else refreshAlerts(); });
+    window.addEventListener('online', function () { if (syncProvider()) sync(); if (importPromise) importAgain = true; else if (importState_.error) runImport(); else refreshAlerts(); });
     window.addEventListener('storage', function (e) { // another tab changed the library
       if (e.key === 'reel.items' && e.newValue) {
         try { var m = JSON.parse(e.newValue); if (mergeMap(m, false)) emitChangeSoon(); } catch (x) { /* ignore */ }
@@ -1823,7 +1945,7 @@
   window.Data = {
     items: list, get: get, all: all,
     patch: patch, remove: remove, undelete: undelete, snapshot: snapshot, restore: restore, startOver: startOver,
-    findByTmdb: findByTmdb, findRemoved: findRemoved, add: add, rematch: rematch, tv: tv, watchedEps: watchedEps, epsUpTo: epsUpTo,
+    findByTmdb: findByTmdb, findRemoved: findRemoved, add: add, rematch: rematch, tv: tv, watchedEps: watchedEps, epsByYear: epsByYear, watchDates: watchDates,
     on: on,
     settings: settings, setSettings: setSettings, hasTmdb: hasTmdb, configInfo: configInfo,
     img: img, search: search, trending: trending, details: details, scores: scores,

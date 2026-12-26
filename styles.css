@@ -1,3 +1,4 @@
+html{scroll-padding-top:72px}
 :root{
   --bg:#0e0f13; --bg2:#16181e; --card:#1c1f27; --line:#2a2e38; --ink:#f2f1ee; --mute:#9a9ca6; --dim:#80838e;
   --accent:#ff6b3d; --accent2:#ffb02e; --star:#ffb02e; --good:#3ecf8e;
@@ -80,7 +81,7 @@ main:focus{outline:none}
   .lib-tools .type-seg button{flex:1}
   .chips-row{margin-left:-16px;margin-right:-16px;padding:0 16px}
 }
-.view-toggle svg{width:18px;height:18px}
+.view-toggle svg{display:block;width:18px;height:18px}
 
 /* ---------- poster grid ---------- */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:14px 12px}
@@ -104,11 +105,13 @@ main:focus{outline:none}
 /* +1 sits on top of the poster but beside the card button, so it is a real button of its own */
 .card-w{position:relative;display:flex;flex-direction:column}
 .card-w>.card{flex:1}
-.card-ov{position:absolute;left:0;right:0;top:0;aspect-ratio:2/3;pointer-events:none;display:flex;align-items:flex-end;justify-content:flex-end;padding:0 2px 1px}
+.card-ov{position:absolute;left:0;right:0;top:0;aspect-ratio:2/3;pointer-events:none;display:flex;align-items:flex-end;justify-content:flex-end;padding:0 10px 1px 0}
 .card-ov .plus1{pointer-events:auto}
 .badge.warn.check{bottom:auto;top:6px}
+.badge.fav~.badge.warn.check{top:32px}
 .progress{position:absolute;left:0;right:0;bottom:0;padding:16px 8px 7px;background:linear-gradient(transparent,rgba(0,0,0,.85));font-size:12px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
 .progress>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-w .progress{padding-right:58px}.card-w .progress>span{white-space:normal}
 /* the coloured pill is smaller than the area that takes the tap */
 .plus1{position:relative;z-index:1;flex:none;padding:0 5px;min-height:40px;display:inline-flex;align-items:center;color:#140a04;font-weight:800;font-size:12px;white-space:nowrap}
 .plus1::before{content:"";position:absolute;z-index:-1;inset:6px 0;margin:0 -2px;border-radius:8px;background:var(--accent)}
@@ -128,6 +131,11 @@ main:focus{outline:none}
 .row .t{overflow-wrap:anywhere;font-weight:650;font-size:16px;line-height:1.25}
 .row .s{font-size:13px;color:var(--mute);margin-top:2px}
 .row .r{text-align:right;font-size:13px;color:var(--mute)}
+@media(max-width:430px){ /* beside a +1 button there's no room for a third column */
+  .row-w .row{grid-template-columns:54px minmax(0,1fr)}
+  .row-w .row>.r{grid-column:2;text-align:left;margin-top:-12px}
+  .row-w .row>.r>span{display:inline}.row-w .r>span+span::before{content:" · "}
+}
 .row .mini-stars{font-size:15px;display:block}
 .row .r>span{display:block;white-space:nowrap}
 
@@ -154,7 +162,7 @@ main:focus{outline:none}
 @media(min-width:820px){.sheet{align-items:center;padding:30px}.panel{border-radius:20px;max-height:calc(100vh - 60px);border:1px solid var(--line)}}
 @media(max-width:819px){.panel{height:calc(100% - 10px - var(--safe-t));margin-top:calc(10px + var(--safe-t))}}
 @media(min-width:820px){.panel.search{height:calc(100vh - 60px)}}
-@media(max-height:500px){.sheet{padding:0}.panel{height:calc(100% - var(--safe-t));max-height:none;margin-top:var(--safe-t)}}
+@media(max-height:500px){.sheet{padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}.panel.search{height:calc(100% - var(--safe-t))}.panel{height:calc(100% - var(--safe-t));max-height:none;margin-top:var(--safe-t)}}
 @keyframes fade{from{opacity:0}}
 @keyframes up{from{transform:translateY(40px);opacity:0}}
 /* ✕ and Back stay in reach while the page scrolls under them */
@@ -307,3 +315,4 @@ textarea{width:100%;min-height:110px;resize:vertical;line-height:1.5}
   .status{gap:5px}.status button{font-size:12.5px;gap:4px;padding:11px 2px}.status button svg{width:14px;height:14px}
   .seg button{padding-left:8px;padding-right:8px}
 }
+.panel.search{scroll-padding-top:84px} /* tabbing back must not stop behind the search bar */

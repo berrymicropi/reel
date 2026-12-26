@@ -669,6 +669,64 @@ test('watching: TV progress +1 episode', async () => {
   await shot(page, 'watching-progress');
 });
 
+test('episodes: stop, resume, wrong tap taken back, start over', async () => {
+  const { page } = await newPage(PHONE, { storage: snapshot });
+  await load(page);
+  const tv = findByTitle(await getItems(page), 'The Night Of', 'watchlist')[0], k = tv._key, d = '.panel.detail ';
+  await openItem(page, tv);
+  await vis(page, d + '[data-status=watching]').click();
+  await vis(page, d + '[data-act=nextep]').click();
+  await waitItem(page, k, x => x.progress && x.progress.e === 1, 'S1E1');
+  await sleep(700); // a second tap this soon after +1 is taken for a double tap
+  await vis(page, d + '[data-status=watched]').click();
+  await waitItem(page, k, x => x.status === 'watched' && x.watchedOn, 'watched today');
+  await vis(page, d + '[data-status=watching]').click();
+  await waitItem(page, k, x => x.status === 'watching' && !x.watchedOn && x.progress && x.progress.e === 1, 'the wrong tap left nothing behind');
+  await vis(page, d + '[data-act=progToggle]').click();
+  await vis(page, d + '[data-act=stop]').click();
+  await waitItem(page, k, x => x.stopped, 'stopped');
+  await vis(page, d + '[data-act=resume]').click();
+  await waitItem(page, k, x => !x.stopped && x.progress.e === 1, 'resumed in the same place');
+  await vis(page, d + '[data-act=startover]').click();
+  await waitItem(page, k, x => !x.progress && x.status === 'watching', 'started over');
+  await page.locator('#toastUndo').click();
+  await waitItem(page, k, x => x.progress && x.progress.e === 1, 'Undo puts the place back');
+});
+
+test('search finds people; the filter understands months', async () => {
+  const { page } = await newPage(LAPTOP, { storage: snapshot });
+  await load(page);
+  const actor = await page.evaluate(() => Data.search('Actor').then(r => (r.filter(x => x.type === 'person')[0] || {}).title));
+  assert(actor, 'the mock has people');
+  await openSearch(page);
+  await page.locator('#searchInput').fill(actor);
+  await page.locator('.res[data-key^=person]').first().locator('.open').click();
+  await page.locator('.panel.person h2').waitFor({ timeout: 8000 });
+  await page.keyboard.press('Escape');
+  await page.locator('#searchInput').waitFor({ timeout: 4000 });
+  assert(await page.locator('#searchInput').inputValue() === actor, 'closing the person leads back to the results');
+  await page.keyboard.press('Escape');
+  await gotoTab(page, 'watched');
+  const want = await page.evaluate(() => { const m = {}; Data.items().forEach(i => { if (i.status === 'watched' && i.watchedOn) { const k = i.watchedOn.slice(0, 7); m[k] = (m[k] || 0) + 1; } }); return Object.entries(m).sort((a, b) => b[1] - a[1])[0]; });
+  const [y, mo] = want[0].split('-'), name = new Date(+y, +mo - 1, 1).toLocaleDateString('en-US', { month: 'long' });
+  await page.locator('#filter').fill(name + ' ' + y);
+  await waitFor(async () => await page.locator('#libList .card').count() === want[1], { message: `${want[1]} titles for ${name} ${y}` });
+});
+
+test('restore: going back to a backup, and undoing that', async () => {
+  const { page } = await newPage(LAPTOP, { storage: snapshot });
+  await load(page);
+  const it = (await getItems(page)).find(i => i.status === 'watched' && i.rating);
+  const file = await page.evaluate(() => Data.exportJSON());
+  await page.evaluate(id => { Data.patch(id, { rating: 0.5, notes: 'changed since' }); }, it.id);
+  await page.locator('#openSettings').click();
+  await page.locator('#importFile').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+  await page.locator('[data-restore=replace]').click();
+  await waitItem(page, it._key, x => x.rating === it.rating && !/changed since/.test(x.notes), 'back to the backup');
+  await page.locator('#toastUndo').click();
+  await waitItem(page, it._key, x => x.rating === 0.5 && x.notes === 'changed since', 'Undo brings the change back');
+});
+
 test('search + quick add', async () => {
   const { page, mocks } = await newPage(PHONE, { storage: snapshot });
   await load(page);

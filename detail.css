@@ -56,7 +56,8 @@
 .detail .d-notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;margin:0 0 14px;border-radius:12px;background:rgba(255,176,46,.09);border:1px solid rgba(255,176,46,.3);font-size:14px;color:#f3dcb0}
 .detail .d-notice svg{width:18px;height:18px;flex:none;color:var(--accent2)}
 .detail .d-notice span{flex:1 1 160px}
-.detail .link{font-size:14px;padding:4px 2px}
+.detail .link{font-size:14px;padding:10px 4px;margin:-6px 0;min-height:40px}
+@media(max-width:599px){.detail .d-notice span{flex:1 1 calc(100% - 40px)}}
 .detail .link:hover{text-decoration:underline}
 
 /* status */
@@ -78,7 +79,7 @@
 .detail .rate-val{font-size:24px;line-height:1;min-width:0}
 @media(max-width:440px){.detail .star{width:36px;height:36px}.detail .rate-row{gap:10px}}
 .detail .d-unrated{font-size:13px;color:var(--dim);font-weight:600}
-.detail .clear{margin-left:auto}
+.detail .clear{margin-left:auto;min-height:40px}
 .detail .fav-btn{transition:color .15s,border-color .15s,background .15s}
 .detail .fav-btn:hover{color:var(--ink)}
 .detail .fav-btn[aria-pressed=true]{background:rgba(255,93,122,.1)}
@@ -92,9 +93,9 @@
 .detail .d-rwhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .detail .d-rwhead .label{margin:0}
 .detail .d-rwhead em{font-style:normal;background:var(--card);border-radius:6px;padding:0 6px;margin-left:4px;color:var(--ink)}
-.detail .d-rwadd{display:flex;gap:6px;align-items:center;flex:1 1 300px;max-width:340px}
+.detail .d-rwadd{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 300px;max-width:340px}
 .detail .d-rwadd .btn{white-space:nowrap}
-.detail .d-rwadd input[type=date]{flex:1 1 140px;min-height:42px;padding:6px 10px;font-size:16px}
+.detail .d-rwadd input[type=date]{flex:1 1 150px;min-height:42px;padding:6px 10px;font-size:16px}
 .detail .d-rwadd .btn{min-height:42px;padding:7px 12px;font-size:14px;color:var(--accent2);border-color:var(--line)}
 .detail .d-earlier{margin-top:12px}
 .detail .diary button{min-height:36px;padding:4px 10px;margin-right:-10px}
@@ -231,8 +232,9 @@
 /* tappable crew names */
 .detail .d-people > div{line-height:1.4}
 .detail .d-people .d-pw{display:inline;font-size:14px;color:inherit;text-transform:none;letter-spacing:0;margin:0}
-.detail .d-pw:not(:last-child)::after{content:", ";color:var(--mute)}
-.detail .d-pl{text-align:left;overflow-wrap:anywhere;font-weight:650;color:var(--ink);text-decoration:underline;text-decoration-color:rgba(255,176,46,.45);text-underline-offset:3px;text-decoration-thickness:1.5px;padding:5px 0;border-radius:4px}
+.detail .d-pw:not(:last-child)::after{content:" "}
+.detail .d-pw:not(:last-child)>*::after{content:",";display:inline-block;color:var(--mute)} /* inline-block: no underline, and it stays with the name */
+.detail .d-pl{text-align:left;overflow-wrap:anywhere;font-weight:650;color:var(--ink);text-decoration:underline;text-decoration-color:rgba(255,176,46,.45);text-underline-offset:3px;text-decoration-thickness:1.5px;padding:5px 0;margin:-5px 0;border-radius:4px}
 .detail .d-pl:hover{color:var(--accent2);text-decoration-color:var(--accent2)}
 .detail .d-pn{font-weight:600}
 
@@ -271,7 +273,7 @@
 .detail .d-plus:active{transform:scale(.95)}
 .detail .d-plus svg{width:15px;height:15px;stroke-width:2.6}
 .detail .d-plus.fin{background:var(--good);color:#06180f}
-.detail .d-pexp{flex:none;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;color:var(--mute)}
+.detail .d-pexp{flex:none;width:40px;height:40px;display:grid;place-items:center;border-radius:10px;color:var(--mute)}
 .detail .d-pexp:hover{background:var(--card);color:var(--ink)}
 .detail .d-pexp svg{width:18px;height:18px;transition:transform .2s}
 .detail .d-pexp[aria-expanded=true] svg{transform:rotate(180deg)}

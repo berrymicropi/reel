@@ -82,6 +82,8 @@
     el.classList.remove('on');
     el.querySelectorAll('button').forEach(function (b) { b.disabled = true; }); // an invisible Undo must not stay clickable by keyboard
   }
+  var finger = null;
+  document.addEventListener('pointerdown', function (e) { finger = { y: e.clientY, at: Date.now() }; }, true);
   function toast(msg, opts) {
     opts = opts || {};
     var el = document.getElementById('toast');
@@ -89,6 +91,12 @@
     el.innerHTML = '<span>' + esc(msg) + '</span>' + (opts.action ? '<button type="button" id="toastAction">' + esc(opts.action.label) + '</button>' : '') +
       (opts.undo ? '<button type="button" id="toastUndo">Undo</button>' : '');
     el.classList.add('on');
+    // tapping +1 twice must not hit an Undo that just appeared under the finger
+    el.style.bottom = '';
+    if (finger && Date.now() - finger.at < 1500) {
+      var bottom = innerHeight - parseFloat(getComputedStyle(el).bottom), top = bottom - el.offsetHeight;
+      if (finger.y > top - 24 && finger.y < bottom + 24) el.style.bottom = (innerHeight - finger.y + 32) + 'px';
+    }
     function wire(id, fn) {
       var b = document.getElementById(id);
       if (b) b.onclick = function () { hideToast(el); try { fn(); } catch (e) { console.error(e); } };
@@ -116,6 +124,14 @@
     else closeSheet();
   });
   if (inSheetEntry()) { selfPop = true; history.back(); } // reloaded with a sheet open
+  // The second half of a double tap must not press whatever the sheet's opening or closing put under the finger.
+  var lastTap = null, moved = null;
+  function justMoved() { moved = lastTap && Date.now() - lastTap.at < 100 ? lastTap : null; }
+  document.addEventListener('click', function (e) {
+    if (!e.detail) return; // keyboard
+    if (moved && Date.now() - moved.at < 350 && Math.abs(e.clientX - moved.x) < 24 && Math.abs(e.clientY - moved.y) < 24) { e.preventDefault(); e.stopPropagation(); return; }
+    lastTap = { x: e.clientX, y: e.clientY, at: Date.now() };
+  }, true);
   // opts: className, label (for screen readers), onClose, onBack (where X / Escape / Back lead, instead of closing)
   function openSheet(html, opts) {
     opts = opts || {};
@@ -125,10 +141,11 @@
     if (sheet.hidden) {
       lastFocus = document.activeElement;
       var lc = lastFocus && lastFocus.closest && lastFocus.closest('[data-id]');
-      lastSel = lc ? '#main [data-id="' + CSS.escape(lc.dataset.id) + '"]' : '';
+      lastSel = lc ? '#main [data-id="' + CSS.escape(lc.dataset.id) + '"]' : lastFocus && lastFocus.dataset && lastFocus.dataset.statsOpen ? '#main .' + lastFocus.className.split(' ')[0] + '[data-stats-open="' + CSS.escape(lastFocus.dataset.statsOpen) + '"]' : '';
     }
     sheet.innerHTML = '<div class="panel ' + esc(opts.className || '') + '" tabindex="-1">' + html + '</div>';
     sheet.hidden = false;
+    justMoved();
     sheet.setAttribute('aria-label', opts.label || 'Details');
     document.getElementById('app').inert = true; // Tab stays inside the sheet
     pushSheet();
@@ -145,6 +162,7 @@
     var f = sheetClose; sheetClose = null; sheetBack = null;
     if (f) { try { f(); } catch (e) { console.error(e); } } // before the panel is gone: views save what was being typed
     sheet.hidden = true;
+    justMoved();
     sheet.innerHTML = '';
     document.documentElement.style.overflow = '';
     document.getElementById('app').inert = false;
