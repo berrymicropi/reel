@@ -37,17 +37,18 @@
 .st-eyebrow{display:inline-block;font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--accent2);margin-bottom:8px}
 .st-story{margin:0;font-size:16px;line-height:1.55;color:#e6e4df;max-width:62ch}
 .st-story b{color:#fff;font-weight:750}
-.st-strip{display:flex;gap:10px;overflow-x:auto;padding:14px 20px 18px;scroll-snap-type:x mandatory;scrollbar-width:none}
+.st-strip{display:flex;gap:10px;overflow-x:auto;padding:14px 20px 18px;scroll-padding:0 20px;scroll-snap-type:x mandatory;scrollbar-width:none}
 .st-strip::-webkit-scrollbar{display:none}
 .st-strip-item{position:relative;flex:0 0 84px;scroll-snap-align:start}
 .st-strip-item .poster{box-shadow:0 8px 20px rgba(0,0,0,.5)}
 .st-rank{position:absolute;left:6px;bottom:-6px;font-size:30px;font-weight:900;line-height:1;color:#fff;-webkit-text-stroke:1px rgba(0,0,0,.5);text-shadow:0 2px 10px rgba(0,0,0,.6)}
-@media(min-width:700px){
+@media(min-width:700px){.st-wrap-in{padding:26px 28px 6px}.st-story{font-size:18px}.st-strip{padding:16px 28px 22px}.st-strip-item{flex-basis:96px}}
+@media(min-width:1000px){
   .st-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
   .st-wrap-in{padding:26px 28px}
   .st-story{font-size:19px}
-  .st-strip{padding:22px 26px 22px 0;max-width:560px}
-  .st-strip-item{flex-basis:96px}
+  .st-strip{padding:22px 26px 22px 0}
+  .st-strip-item{flex-basis:84px}
 }
 
 /* KPIs */
@@ -91,9 +92,9 @@
 
 /* horizontal genre bars */
 .st-hbars{display:flex;flex-direction:column;gap:9px}
-.st-hrow{display:grid;grid-template-columns:96px minmax(0,1fr) 30px;gap:10px;align-items:center;font-size:14px}
+.st-hrow{display:grid;grid-template-columns:104px minmax(0,1fr) 30px;gap:10px;align-items:center;font-size:14px}
 @media(min-width:600px){.st-hrow{grid-template-columns:120px minmax(0,1fr) 34px}}
-.st-hname{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st-hname{font-size:13.5px;line-height:1.2}
 .st-htrack{display:block;height:12px}
 .st-hfill{display:flex;height:100%;gap:2px;border-radius:0 4px 4px 0;overflow:hidden;min-width:4px}
 .st-hfill i{display:block;height:100%;min-width:3px}

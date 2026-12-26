@@ -34,6 +34,14 @@
     return window.Data && Data.img ? Data.img(path, size) : '';
   }
 
+  // 119 -> '1h 59m', 12 -> '12m', 120 -> '2h'
+  function fmtRuntime(m) {
+    m = Math.round(m || 0);
+    if (m <= 0) return '';
+    var h = Math.floor(m / 60), r = m % 60;
+    return h ? h + 'h' + (r ? ' ' + r + 'm' : '') : r + 'm';
+  }
+
   // Poster tile. Images fade in when loaded; title text shows as placeholder.
   function posterHTML(o, size) {
     o = o || {};
@@ -58,7 +66,9 @@
     else if (!o.id && inLib) badges += '<span class="badge warn" title="' + esc(STATUS_LABEL[inLib.status] || '') + '">' + (inLib.status === 'watched' ? '✓' : inLib.status === 'watching' ? '▶' : '+') + '</span>';
     var under = extra.under != null ? extra.under :
       (inLib && inLib.rating ? starsHTML(inLib.rating) : '<span>' + esc(o.year || '') + '</span>');
-    return '<button type="button" class="card"' + attr + ' aria-label="' + esc(o.title + (o.year ? ' (' + o.year + ')' : '')) + '">' +
+    var label = [o.title + (o.year ? ' (' + o.year + ')' : ''), o.type === 'tv' ? 'TV' : '', o.id ? '' : inLib ? STATUS_LABEL[inLib.status] : '',
+      inLib && inLib.rating ? inLib.rating + ' stars' : '', inLib && inLib.favorite ? 'favorite' : '', extra.label || ''].filter(Boolean).join(', ');
+    return '<button type="button" class="card"' + attr + ' aria-label="' + esc(label) + '">' +
       '<div class="poster-wrap" style="position:relative">' + posterHTML(o) + badges + (extra.overlay || '') + '</div>' +
       '<div class="t">' + esc(o.title) + '</div>' +
       '<div class="meta">' + under + '</div>' +
@@ -66,63 +76,109 @@
   }
 
   // ---------- toast ----------
+  // opts.undo: function; opts.action: {label, run} = a second button before Undo.
   var toastTimer = null;
+  function hideToast(el) {
+    el.classList.remove('on');
+    el.querySelectorAll('button').forEach(function (b) { b.disabled = true; }); // an invisible Undo must not stay clickable by keyboard
+  }
   function toast(msg, opts) {
     opts = opts || {};
     var el = document.getElementById('toast');
     if (!el) return;
-    el.innerHTML = '<span>' + esc(msg) + '</span>' + (opts.undo ? '<button type="button" id="toastUndo">Undo</button>' : '');
+    el.innerHTML = '<span>' + esc(msg) + '</span>' + (opts.action ? '<button type="button" id="toastAction">' + esc(opts.action.label) + '</button>' : '') +
+      (opts.undo ? '<button type="button" id="toastUndo">Undo</button>' : '');
     el.classList.add('on');
-    if (opts.undo) {
-      document.getElementById('toastUndo').onclick = function () {
-        try { opts.undo(); } catch (e) { console.error(e); }
-        el.classList.remove('on');
-      };
+    function wire(id, fn) {
+      var b = document.getElementById(id);
+      if (b) b.onclick = function () { hideToast(el); try { fn(); } catch (e) { console.error(e); } };
     }
+    if (opts.undo) wire('toastUndo', opts.undo);
+    if (opts.action) wire('toastAction', opts.action.run);
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.classList.remove('on'); }, opts.undo ? 5000 : 2600);
+    toastTimer = setTimeout(function hide() {
+      if (el.contains(document.activeElement)) { toastTimer = setTimeout(hide, 1500); return; }
+      hideToast(el);
+    }, opts.undo ? 6000 : msg.length > 60 ? 4500 : 2800);
   }
 
   // ---------- sheet ----------
-  var sheetClose = null, lastFocus = null;
+  var sheetClose = null, sheetBack = null, lastFocus = null, lastSel = '', selfPop = false;
+  // Back button / edge swipe: one history entry exists while a sheet is open, so Back closes it instead of leaving the app.
+  function inSheetEntry() { return !!(history.state && history.state.reelSheet); }
+  function pushSheet() { if (!inSheetEntry()) { try { history.pushState({ reelSheet: 1 }, '', location.href); } catch (e) { /* ignore */ } } }
+  function popSheet() { setTimeout(function () { if (!sheetOpen() && inSheetEntry() && !selfPop) { selfPop = true; history.back(); } }, 0); }
+  window.addEventListener('popstate', function () {
+    if (selfPop) { selfPop = false; if (sheetOpen()) pushSheet(); return; }
+    if (inSheetEntry() || !sheetOpen()) return;
+    if (window.Detail && Detail.depth && Detail.depth()) { pushSheet(); Detail.back(); }
+    else if (sheetBack) { var f = sheetBack; pushSheet(); f(); }
+    else closeSheet();
+  });
+  if (inSheetEntry()) { selfPop = true; history.back(); } // reloaded with a sheet open
+  // opts: className, label (for screen readers), onClose, onBack (where X / Escape / Back lead, instead of closing)
   function openSheet(html, opts) {
     opts = opts || {};
     var sheet = document.getElementById('sheet');
     // Opening a new sheet replaces the current one; fire its onClose first.
     if (!sheet.hidden && sheetClose) { var f = sheetClose; sheetClose = null; try { f(); } catch (e) { console.error(e); } }
-    if (sheet.hidden) lastFocus = document.activeElement;
+    if (sheet.hidden) {
+      lastFocus = document.activeElement;
+      var lc = lastFocus && lastFocus.closest && lastFocus.closest('[data-id]');
+      lastSel = lc ? '#main [data-id="' + CSS.escape(lc.dataset.id) + '"]' : '';
+    }
     sheet.innerHTML = '<div class="panel ' + esc(opts.className || '') + '" tabindex="-1">' + html + '</div>';
     sheet.hidden = false;
+    sheet.setAttribute('aria-label', opts.label || 'Details');
+    document.getElementById('app').inert = true; // Tab stays inside the sheet
+    pushSheet();
     document.documentElement.style.overflow = 'hidden';
     sheetClose = opts.onClose || null;
+    sheetBack = opts.onBack || null;
     var panel = sheet.firstChild;
-    setTimeout(function () { try { panel.focus({ preventScroll: true }); } catch (e) {} }, 30);
+    setTimeout(function () { try { if (!panel.contains(document.activeElement)) panel.focus({ preventScroll: true }); } catch (e) {} }, 30);
     return panel;
   }
   function closeSheet() {
     var sheet = document.getElementById('sheet');
     if (!sheet || sheet.hidden) return;
-    var f = sheetClose; sheetClose = null;
+    var f = sheetClose; sheetClose = null; sheetBack = null;
+    if (f) { try { f(); } catch (e) { console.error(e); } } // before the panel is gone: views save what was being typed
     sheet.hidden = true;
     sheet.innerHTML = '';
     document.documentElement.style.overflow = '';
-    if (f) { try { f(); } catch (e) { console.error(e); } }
+    document.getElementById('app').inert = false;
+    popSheet();
+    if (lastFocus && !lastFocus.isConnected && lastSel) lastFocus = document.querySelector(lastSel);
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus({ preventScroll: true }); } catch (e) {} }
   }
+  // X and Escape: back to where this sheet was opened from (search results, settings), else close.
+  function leaveSheet() { if (sheetOpen() && sheetBack) sheetBack(); else closeSheet(); }
   function sheetOpen() { var s = document.getElementById('sheet'); return !!(s && !s.hidden); }
 
   document.addEventListener('DOMContentLoaded', function () {
     var sheet = document.getElementById('sheet');
-    sheet.addEventListener('click', function (e) { if (e.target === sheet) closeSheet(); });
+    // press and release must both be on the backdrop: selecting text in the notes and letting go outside must not close the page
+    var downOn = null;
+    sheet.addEventListener('pointerdown', function (e) { downOn = e.target; });
+    sheet.addEventListener('click', function (e) { if (e.target === sheet && downOn === sheet) closeSheet(); });
   });
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && sheetOpen() && !e.defaultPrevented) closeSheet();
+    if (e.key === 'Escape' && sheetOpen() && !e.defaultPrevented) leaveSheet();
   });
 
+  // Alert text without the title in front, for places that already show the title.
+  function alertText(a, title) {
+    var t = String(a.text || '');
+    [title + ': ', title + ' is now ', title + ' is '].some(function (p) { if (t.indexOf(p) !== 0) return false; t = (/ now $/.test(p) ? 'now ' : '') + t.slice(p.length); return true; });
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+
   window.UI = {
+    alertText: alertText,
     esc: esc, today: today, fmtDate: fmtDate, stars: stars, starsHTML: starsHTML, img: img,
     posterHTML: posterHTML, cardHTML: cardHTML, toast: toast,
-    openSheet: openSheet, closeSheet: closeSheet, sheetOpen: sheetOpen,
+    openSheet: openSheet, closeSheet: closeSheet, leaveSheet: leaveSheet, fmtRuntime: fmtRuntime, sheetOpen: sheetOpen,
     STATUS_LABEL: STATUS_LABEL,
   };
 })();

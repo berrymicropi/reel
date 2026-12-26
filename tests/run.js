@@ -12,8 +12,8 @@ const os = require('os');
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || '/opt/node22/lib/node_modules/playwright');
 const { installMocks, createGistStore, createRepoStore, CATALOG, SEED, providersFor, norm, HARD_DECOYS, solidPng } = require('./mocks');
 
-const APP_DIR = process.env.APP_DIR || '/home/user/media-tracker';
-const SHOTS = path.join(__dirname, 'shots');
+const APP_DIR = process.env.APP_DIR || path.join(__dirname, '..');
+const SHOTS = process.env.SHOTS || path.join(__dirname, 'shots');
 const PORT = parseInt(process.env.PORT || '5178', 10);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
@@ -599,7 +599,11 @@ test('date watched + notes + rewatch persist after reload', async () => {
   await closeDetail(page);
   await page.reload(); await sleep(400);
   await openItem(page, it);
-  assert(await page.locator('#watchedOn').inputValue() === '', 'date can be cleared');
+  assert(await page.locator('#watchedOn').inputValue() === '2025-01-05', 'clearing the latest watch leaves the earlier one as the latest');
+  assert(await page.locator('.panel.detail .diary li').count() === 0, 'and it is no longer listed twice');
+  await page.locator('#watchedOn').fill('');
+  await page.locator('#watchedOn').press('Enter');
+  await waitItem(page, it._key, x => x.watchedOn === '' && !x.rewatches.length, 'the only date can be cleared');
   await page.locator('#favBtn').click(); await sleep(300);
   await closeDetail(page);
   await setFilterText(page, '');
@@ -698,6 +702,9 @@ test('search + quick add', async () => {
   await res.first().waitFor({ state: 'visible', timeout: 8000 });
   await res.first().locator('.open').click({ position: { x: 20, y: 20 } });
   await page.locator('.panel.detail').first().waitFor({ state: 'visible', timeout: 5000 });
+  await page.keyboard.press('Escape'); // back to the search it came from
+  await res.first().waitFor({ state: 'visible', timeout: 3000 });
+  assert(await page.locator('#searchInput').inputValue() === target.title, 'search text is still there');
   await page.keyboard.press('Escape');
   await page.locator('#sheet').waitFor({ state: 'hidden', timeout: 3000 });
   const c = await statusCounts(page);
@@ -849,12 +856,15 @@ test('export JSON + import into a fresh device', async () => {
   await load(p2);
   await openSettings(p2);
   await p2.locator('#importFile').first().setInputFiles(file);
+  await p2.locator('[data-restore=replace]').waitFor({ state: 'visible', timeout: 8000 }); // it differs from what's here, so it asks first
+  await shot(p2, 'restore-choice');
+  await p2.locator('[data-restore=replace]').click();
   await waitFor(async () => { const x = findByTitle(await getItems(p2), 'Cure'); return x.length === 1 && ratingOf(x[0]) === 4.5 && x[0].notes === 'from backup'; },
     { message: 'imported rating + notes applied', timeout: 10000 });
   const c = await statusCounts(p2);
   assert(c.total === N_TOTAL && c.watched === N_WATCHED, 'no duplicates after import ' + JSON.stringify(c));
   assert((await getItems(p2)).filter(isMatched).length > 200, 'imported metadata (posters) came along');
-  assert(/restored/i.test(await toastText(p2)), 'restore toast');
+  assert(/back to that backup/i.test(await toastText(p2)), 'restore toast');
   await sleep(300);
   await gotoTab(p2, 'watched');
   assert((await cardIds(p2)).length === N_WATCHED, 'imported library renders');

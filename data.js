@@ -13,9 +13,9 @@
  * window.REEL_CONFIG (config.js, filled at deploy time) supplies defaults: tmdbKey/omdbKey/region are used whenever the
  * user's settings leave them empty, and sync{owner,repo,token} turns on GitHub-repo sync automatically on every device.
  * A gist token the user connects manually (settings.ghToken) wins over the configured repo.
- * Items carry two clocks: updatedAt (user fields: status/rating/notes/dates…) and metaAt (TMDB metadata).
- * Sync/import merge each group independently so a background metadata refresh on one device can never
- * overwrite a rating made on another.
+ * Items carry two clocks: updatedAt (user fields: status/rating/notes/dates…) and metaAt (TMDB metadata), plus one
+ * clock per group of user fields in `uAt` (see GROUPS). Sync/import merge each group independently, so a background
+ * refresh, or a note written on one device, can never overwrite a rating made on another.
  */
 (function () {
   'use strict';
@@ -26,24 +26,38 @@
   var GIST_FILE = 'reel-library.json';
   var DAY = 864e5;
 
-  var USER_FIELDS = ['status', 'rating', 'notes', 'watchedOn', 'rewatches', 'startedOn', 'progress', 'favorite', 'deleted', 'addedAt'];
+  // User fields, grouped: each group syncs as a unit with its own clock (item.uAt[group]).
+  var GROUPS = {
+    watch: ['status', 'watchedOn', 'startedOn', 'startedAt', 'progress', 'seenSeasons', 'epLog', 'leftOn', 'stopped'],
+    rewatch: ['rewatches', 'rwAt'],
+    rating: ['rating'], notes: ['notes'], fav: ['favorite'], life: ['deleted', 'addedAt'],
+  };
+  var GROUP_KEYS = Object.keys(GROUPS);
+  var GROUP_OF = {};
+  GROUP_KEYS.forEach(function (g) { GROUPS[g].forEach(function (f) { GROUP_OF[f] = g; }); });
+  var USER_FIELDS = Object.keys(GROUP_OF);
   var META_FIELDS = ['tmdbId', 'type', 'title', 'year', 'poster', 'backdrop', 'genres', 'runtime', 'epRuntime', 'seasons', 'episodes',
-    'seasonEps', 'overview', 'imdbId', 'match', 'q', 'detailsAt', 'seenSeasons', 'streamIds', 'streamSince', 'nextEp'];
+    'seasonEps', 'overview', 'imdbId', 'match', 'q', 'detailsAt', 'streamIds', 'streamSince', 'nextEp', 'lastEp', 'ended', 'airedSeasons', 'releaseDate'];
+  // Everything an Undo must put back after a status / progress / date change.
+  var UNDO_FIELDS = GROUPS.watch.concat(['rewatches']);
 
   // ------------------------------------------------------------------ storage (never throws)
   var mem = {};
-  var lsOk = (function () {
-    try { var k = '__reel_t'; localStorage.setItem(k, '1'); localStorage.removeItem(k); return true; } catch (e) { return false; }
-  })();
   function lsGet(k) {
-    if (lsOk) { try { var v = localStorage.getItem(k); if (v !== null) return v; } catch (e) { /* fall through */ } }
+    { try { var v = localStorage.getItem(k); if (v !== null) return v; } catch (e) { /* fall through */ } }
     return Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null;
   }
+  // Something the person must know about their saved data ('full' = this device can't save, 'corrupt' = library was unreadable).
+  var storageProblem_ = '';
+  function setStorageProblem(p) { if (storageProblem_ === p) return; storageProblem_ = p; setTimeout(function () { emit('storage', p); }, 0); }
   function lsSet(k, v) {
     mem[k] = v;
-    if (lsOk) { try { localStorage.setItem(k, v); } catch (e) { /* quota / private mode: memory copy kept */ } }
+    try { localStorage.setItem(k, v); if (k === 'reel.items' && storageProblem_ === 'full') setStorageProblem(''); return true; } catch (e) { /* full or unavailable */ }
+    // Make room by dropping caches that can be downloaded again, then retry once.
+    try { ['reel.scores', 'reel.provlist', 'reel.genres'].forEach(function (c) { if (c !== k) localStorage.removeItem(c); }); localStorage.setItem(k, v); return true; } catch (e2) { /* still full */ }
+    if (k === 'reel.items') setStorageProblem('full'); // the memory copy (and sync) still has everything
+    return false;
   }
-  function lsDel(k) { delete mem[k]; if (lsOk) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } } }
   function readJSON(k, dflt) {
     var s = lsGet(k);
     if (!s) return dflt;
@@ -62,7 +76,27 @@
   }
   function clone(o) { return o == null ? o : JSON.parse(JSON.stringify(o)); }
   function yearOf(s) { var y = parseInt(String(s || '').slice(0, 4), 10); return y > 1800 ? y : null; }
-  function isDate(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
+  // A real calendar date. Years before 1900 only ever come from half-typed dates ("0002-01-15").
+  function isDate(s) {
+    var m = typeof s === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m || +m[1] < 1900 || +m[1] > 2200) return false;
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return d.getMonth() === +m[2] - 1 && d.getDate() === +m[3];
+  }
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function posInt(v) { var n = Math.floor(Number(v)); return isFinite(n) && n > 0 ? n : null; }
+  function imgPath(p) { return typeof p === 'string' && /^(\/[\w.\-]+|https:\/\/[^\s"'<>()\\]+)$/.test(p) ? p : null; }
+  function epAt(p) { if (!p || typeof p !== 'object') return null; var s = posInt(p.s), e = posInt(p.e) || 0; return s && (e || s > 1) ? { s: s, e: e } : null; }
+  // fetch() that gives up: a request that never answers must not block sync or a title page for good.
+  function fetchT(url, opts, ms) {
+    if (typeof AbortController === 'undefined') return fetch(url, opts);
+    var c = new AbortController(), t = setTimeout(function () { c.abort(); }, ms || 20000);
+    return fetch(url, Object.assign({}, opts || {}, { signal: c.signal })).then(function (r) {
+      // keep the timer running until the body has been read as well
+      ['json', 'text'].forEach(function (k) { var f = r[k].bind(r); r[k] = function () { return f().finally(function () { clearTimeout(t); }); }; });
+      return r;
+    }, function (e) { clearTimeout(t); throw e; });
+  }
   function normRating(r) {
     if (r === null || r === undefined || r === '') return null;
     var n = Number(r);
@@ -132,14 +166,21 @@
   }
   function isIOS() { try { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch (e) { return false; } }
   function isStandalone() { try { return !!navigator.standalone || matchMedia('(display-mode: standalone)').matches; } catch (e) { return false; } }
+  var linkProblem = false;
   function takeSetupLink() {
     try {
-      var hm = /^#connect=([A-Za-z0-9_\-]+={0,2})$/.exec(location.hash || '');
-      var qm = /[?&]connect=([A-Za-z0-9_\-]+={0,2})/.exec(location.search || '');
-      var raw = hm ? hm[1] : qm ? qm[1] : '';
-      var t = raw && decodeTok(raw);
-      if (!raw) return '';
-      var keep = !!t && isIOS() && !isStandalone();
+      var hm = /^#connect=([^&]*)/.exec(location.hash || '');
+      var qm = /[?&]connect=([^&]*)/.exec(location.search || '');
+      if (!hm && !qm) return '';
+      var raw = hm ? hm[1] : qm[1];
+      try { raw = decodeURIComponent(raw); } catch (e) { /* keep as is */ }
+      raw = raw.replace(/[^A-Za-z0-9_\-=].*$/, ''); // copied with a trailing full stop, quote…
+      var t = decodeTok(raw);
+      if (!t) linkProblem = true;
+      // The Home Screen app starts at the same saved link every time. Use each link once, so a newer token isn't replaced by an old one.
+      var mark = strHash(raw), have = '';
+      try { have = localStorage.getItem('reel.syncToken') || ''; if (!hm && have && localStorage.getItem('reel.linkUsed') === mark) t = ''; else if (t) localStorage.setItem('reel.linkUsed', mark); } catch (e) { /* ignore */ }
+      var keep = !!(t || have) && !linkProblem && isIOS() && !isStandalone();
       var url = location.pathname + (keep ? '?connect=' + raw : '') + (hm ? '' : location.hash);
       history.replaceState(null, '', url);
       if (keep) {
@@ -168,10 +209,22 @@
     if (repoConfigured()) setTimeout(function () { sync(); }, 0);
     return repoConfigured();
   }
+  // Check a pasted token against the storage before keeping it. Resolves, or rejects with a readable message.
+  function connectToken(t) {
+    t = cfgStr(t);
+    if (!/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) return Promise.reject(new Error('That doesn’t look like a sync token. It starts with github_pat_'));
+    var c = CFG.sync;
+    return gh('GET', '/repos/' + encodeURIComponent(c.owner) + '/' + encodeURIComponent(c.repo), undefined, t).then(function () {
+      setDeviceSyncToken(t);
+      return sync();
+    }, function (e) {
+      throw new Error(e.status === 401 ? 'That token was rejected' : e.status === 403 || e.status === 404 ? 'That token can’t open your library' : e.message);
+    });
+  }
   function repoConfigured() { var c = CFG.sync; return c.provider === 'github-repo' && !!(c.token && c.owner && c.repo); }
 
   // ------------------------------------------------------------------ settings
-  var DEFAULT_SETTINGS = { tmdbKey: '', omdbKey: '', region: CFG.region, ghToken: '', gistId: '', ui: {}, keysAt: 0, myServices: [] };
+  var DEFAULT_SETTINGS = { tmdbKey: '', omdbKey: '', region: CFG.region, ghToken: '', gistId: '', ui: {}, keysAt: 0, myServices: [], svcAt: 0 };
   var settingsObj = Object.assign({}, DEFAULT_SETTINGS, readJSON('reel.settings', {}));
   if (!settingsObj.ui || typeof settingsObj.ui !== 'object') settingsObj.ui = {};
   settingsObj.myServices = normServices(settingsObj.myServices);
@@ -190,18 +243,24 @@
     next.region = next.region.toUpperCase();
     var keysChanged = prev.tmdbKey !== next.tmdbKey || prev.omdbKey !== next.omdbKey || prev.region !== next.region;
     var prevProvider = syncProvider();
+    var svcChanged = stable(prev.myServices) !== stable(next.myServices);
     if (keysChanged && !partial.__fromSync) next.keysAt = now();
+    if (svcChanged && !partial.__fromSync) next.svcAt = now();
     delete next.__fromSync;
     settingsObj = next;
     writeJSON('reel.settings', settingsObj);
-    if (prev.region !== next.region) { detailsCache.clear(); provListMem = null; }
+    if (prev.region !== next.region) {
+      detailsCache.clear(); provListMem = null;
+      // streaming info is per country: look every title up again instead of waiting for the daily refresh
+      setTimeout(function () { refreshAlerts({ force: true }); }, 0);
+    }
     if (stable(prev.myServices) !== stable(next.myServices) || prev.region !== next.region) setTimeout(checkAlerts, 0);
     if (tmdbKeyOf(prev) !== tmdbKeyOf(next) && tmdbKeyOf(next)) {
       importFailed = {}; saveImportMeta();
       setTimeout(function () { runImport(); }, 0);
     }
     if (omdbKeyOf(prev) !== omdbKeyOf(next)) scoresMem = {};
-    if (keysChanged && !partial.__fromSync) scheduleSync();
+    if ((keysChanged || svcChanged) && !partial.__fromSync) scheduleSync();
     if (prev.ghToken !== next.ghToken || prevProvider !== syncProvider()) {
       setSyncState({ status: syncProvider() ? 'idle' : 'off', error: '' });
       // dropping a manual gist token falls back to the built-in repo sync (if configured)
@@ -220,8 +279,15 @@
   }
 
   // ------------------------------------------------------------------ items
-  var items = readJSON('reel.items', {});
-  if (!items || typeof items !== 'object' || Array.isArray(items)) items = {};
+  var items = (function () {
+    var raw = lsGet('reel.items');
+    if (!raw) return {};
+    try { var v = JSON.parse(raw); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch (e) { /* unreadable */ }
+    // Never overwrite an unreadable library without keeping a copy of it.
+    try { localStorage.setItem('reel.items.bad', raw); } catch (e2) { /* ignore */ }
+    setStorageProblem('corrupt');
+    return {};
+  })();
   var saveTimer = null;
   function saveNow() { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } writeJSON('reel.items', items); }
   function saveSoon() { if (!saveTimer) saveTimer = setTimeout(saveNow, 400); }
@@ -233,7 +299,14 @@
       status: 'watchlist', rating: null, notes: '', watchedOn: '', rewatches: [], startedOn: '', progress: null, favorite: false,
       addedAt: now(), updatedAt: now(), metaAt: 0, detailsAt: 0, deleted: false, match: 'none', q: null,
       seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null,
+      startedAt: 0, epLog: {}, leftOn: '', stopped: false, rwAt: {}, uAt: null,
+      lastEp: null, ended: false, airedSeasons: null, releaseDate: '',
     };
+  }
+  function numMap(m, keyRe) {
+    var out = {};
+    if (m && typeof m === 'object') Object.keys(m).forEach(function (k) { var n = Number(m[k]); if (keyRe.test(k) && isFinite(n) && n) out[k] = n; });
+    return out;
   }
   // Fill missing fields / fix types on anything coming from storage, sync or a backup file.
   function sanitize(it) {
@@ -245,9 +318,18 @@
     o.notes = typeof o.notes === 'string' ? o.notes : (o.notes == null ? '' : String(o.notes));
     o.watchedOn = isDate(o.watchedOn) ? o.watchedOn : '';
     o.startedOn = isDate(o.startedOn) ? o.startedOn : '';
+    o.leftOn = isDate(o.leftOn) ? o.leftOn : '';
+    o.releaseDate = isDate(o.releaseDate) ? o.releaseDate : '';
     o.rewatches = Array.isArray(o.rewatches) ? o.rewatches.filter(isDate) : [];
+    o.title = String(o.title == null ? '' : o.title); o.overview = typeof o.overview === 'string' ? o.overview : '';
+    o.poster = imgPath(o.poster); o.backdrop = imgPath(o.backdrop);
+    ['year', 'runtime', 'epRuntime', 'seasons', 'episodes', 'airedSeasons'].forEach(function (k) { o[k] = posInt(o[k]); });
+    o.progress = epAt(o.progress);
+    o.startedAt = Number(o.startedAt) || 0; o.stopped = !!o.stopped; o.ended = !!o.ended;
+    o.epLog = numMap(o.epLog, /^(\d{4}-\d{2}|\?)$/); o.rwAt = numMap(o.rwAt, /^\d{4}-\d{2}-\d{2}$/);
+    o.uAt = o.uAt && typeof o.uAt === 'object' ? numMap(o.uAt, /^[a-z]+$/) : null;
     o.genres = Array.isArray(o.genres) ? o.genres.filter(function (g) { return typeof g === 'string'; }) : [];
-    o.seasonEps = Array.isArray(o.seasonEps) ? o.seasonEps : [];
+    o.seasonEps = Array.isArray(o.seasonEps) ? o.seasonEps.map(function (n) { return posInt(n) || 0; }) : [];
     o.favorite = !!o.favorite; o.deleted = !!o.deleted;
     o.addedAt = Number(o.addedAt) || now(); o.updatedAt = Number(o.updatedAt) || 0; o.metaAt = Number(o.metaAt) || 0;
     if (['ok', 'review', 'none'].indexOf(o.match) < 0) o.match = o.tmdbId ? 'ok' : 'none';
@@ -255,7 +337,10 @@
     o.seenSeasons = Number(o.seenSeasons) > 0 ? Number(o.seenSeasons) : null;
     o.streamIds = Array.isArray(o.streamIds) ? o.streamIds.map(Number).filter(function (n) { return n > 0; }) : null;
     o.streamSince = Number(o.streamSince) || 0;
-    if (!o.nextEp || typeof o.nextEp !== 'object' || !isDate(o.nextEp.date)) o.nextEp = null;
+    ['nextEp', 'lastEp'].forEach(function (k) {
+      var n = o[k];
+      o[k] = n && typeof n === 'object' && isDate(n.date) ? { date: n.date, s: posInt(n.s) || 0, e: posInt(n.e) || 0, name: String(n.name || '') } : null;
+    });
     if (o.imdbId && !/^tt\d+$/.test(o.imdbId)) o.imdbId = null;
     // strip heavy/transient fields that must never be stored
     delete o.cast; delete o.providers; delete o.recs; delete o.trailer;
@@ -291,7 +376,7 @@
 
   function all() { return Object.keys(items).map(function (k) { return items[k]; }); }
   function list() { return all().filter(function (i) { return !i.deleted; }); }
-  function get(id) { return items[id]; }
+  function get(id) { return id != null && has(items, id) ? items[id] : undefined; }
   function findByTmdb(type, tmdbId) {
     tmdbId = Number(tmdbId);
     if (!tmdbId) return undefined;
@@ -299,34 +384,184 @@
     return undefined;
   }
 
-  function patch(id, fields) {
-    var it = items[id];
-    if (!it) return undefined;
-    fields = Object.assign({}, fields || {});
-    delete fields.id;
-    if ('rating' in fields) fields.rating = normRating(fields.rating);
+  // ------------------------------------------------------------------ TV: what has aired, what is left
+  // Episodes watched when you are at `p`, given episode counts per season. null when the season sizes aren't known.
+  function epsUpTo(p, se) {
+    if (!p) return 0;
+    if (!se || !se.length) return null;
+    var n = 0;
+    for (var i = 0; i < p.s - 1; i++) n += se[i] || 0;
+    return n + Math.min(p.e || 0, se[p.s - 1] || p.e || 0);
+  }
+  function after(a, b) { return a.s > b.s || (a.s === b.s && a.e > b.e); }
+  // Last aired episode {s, e}, or null when nothing is known / nothing has aired.
+  function lastAired(it) {
+    var se = it.seasonEps || [], t = today(), ne = it.nextEp && it.nextEp.s > 0 ? it.nextEp : null, la = it.lastEp && it.lastEp.s > 0 ? it.lastEp : null;
+    if (!se.length) return null;
+    if (ne && ne.date <= t && (!la || after(ne, la))) la = ne;                       // aired since the last refresh
+    else if (!la && ne) la = ne.e > 1 ? { s: ne.s, e: ne.e - 1 } : { s: ne.s - 1, e: se[ne.s - 2] || 0 };
+    if (!la) { var n = it.airedSeasons || se.filter(Boolean).length; la = { s: n, e: se[n - 1] || 0 }; }
+    var s = Math.min(la.s, se.length);
+    return s > 0 ? { s: s, e: la.s > s ? se[s - 1] : Math.min(la.e, se[s - 1] || la.e) } : null;
+  }
+  // {known, total, aired, done, left, next, upcoming, caughtUp, canFinish, seasonsOut}
+  //  next: the next episode you can watch now ({s,e}) or null; upcoming: the next one with a future air date; canFinish: every aired season is complete.
+  function tv(it) {
+    if (typeof it === 'string') it = get(it);
+    if (!it || it.type !== 'tv') return null;
+    var se = it.seasonEps || [], la = lastAired(it), p = it.progress, t = today();
+    var up = it.nextEp && it.nextEp.s > 0 && it.nextEp.date > t ? it.nextEp : null;
+    var out = { known: !!se.length, total: se.reduce(function (a, b) { return a + b; }, 0), aired: 0, done: 0, left: null, next: null, upcoming: up,
+      caughtUp: false, canFinish: false, seasonsOut: la ? la.s : (se.length ? 0 : it.seasons || 0) };
+    if (!se.length) { out.done = p ? p.e : 0; out.next = p ? { s: p.s, e: p.e + 1 } : { s: 1, e: 1 }; return out; }
+    out.aired = la ? epsUpTo(la, se) : 0;
+    out.done = epsUpTo(p, se);
+    out.left = Math.max(0, out.aired - out.done);
+    if (out.left) {
+      var s = p ? p.s : 1, e = p ? p.e + 1 : 1;
+      while (s < se.length && e > (se[s - 1] || 0)) { s++; e = 1; }
+      out.next = { s: s, e: e };
+    } else {
+      out.caughtUp = true;
+      out.canFinish = out.done > 0 && (it.ended || (!!la && la.e >= (se[la.s - 1] || 0)));
+    }
+    return out;
+  }
+  function seasonsOut(it) { var i = tv(it); return (i && i.seasonsOut) || (it.lastEp || it.airedSeasons != null || it.nextEp ? 0 : it.seasons || 0); }
+  // Episodes seen by someone who is done with the show: everything aired in the seasons that existed when they finished it.
+  function watchedEps(it) {
+    var se = it.seasonEps || [], la = lastAired(it);
+    if (!se.length) return it.episodes || 0;
+    var n = it.seenSeasons ? Math.min(it.seenSeasons, se.length) : se.length;
+    var upTo = { s: n, e: se[n - 1] || 0 };
+    return epsUpTo(la && after(upTo, la) ? la : upTo, se);
+  }
+  // epLog: {'2026-12': 14, '?': 3} = episodes per month, so Stats can put a long show's hours in the years they were watched.
+  function logSum(log) { return Object.keys(log || {}).reduce(function (a, k) { return a + log[k]; }, 0); }
+  function logAdd(log, key, n) {
+    log = Object.assign({}, log || {});
+    if (n > 0) { log[key] = (log[key] || 0) + n; return log; }
+    var keys = Object.keys(log).sort().reverse(); // taking episodes back: newest months first
+    for (var i = 0; i < keys.length && n < 0; i++) { var d = Math.min(log[keys[i]], -n); log[keys[i]] -= d; n += d; if (!log[keys[i]]) delete log[keys[i]]; }
+    return log;
+  }
+  // Before a finished show is picked up again: pin the episodes that only its watch date accounted for to that month.
+  function bankEps(it) {
+    var rest = watchedEps(it) - logSum(it.epLog);
+    return rest > 0 ? logAdd(it.epLog, it.watchedOn ? it.watchedOn.slice(0, 7) : '?', rest) : it.epLog;
+  }
+
+  function uniqDates(a) { return (a || []).filter(function (d, i, l) { return isDate(d) && l.indexOf(d) === i; }).sort(); }
+  // Dates, seasons and episode history that follow from a change of status or progress.
+  function follow(it, fields) {
+    var t = today(), isTv = it.type === 'tv';
     if (fields.status && fields.status !== it.status) {
-      var wo = 'watchedOn' in fields ? fields.watchedOn : it.watchedOn;
-      if (fields.status === 'watched' && !wo) fields.watchedOn = today();
-      var so = 'startedOn' in fields ? fields.startedOn : it.startedOn;
-      if (fields.status === 'watching' && !so) fields.startedOn = today();
-      // new-season alerts: remember how many seasons existed when the show was finished / started
-      if (it.type === 'tv' && it.seasons && !('seenSeasons' in fields)) {
-        if (fields.status === 'watched') fields.seenSeasons = Math.max(it.seasons, it.seenSeasons || 0);
-        else if (fields.status === 'watching' && !it.seenSeasons) fields.seenSeasons = it.seasons;
+      if (!('stopped' in fields)) fields.stopped = false;
+      if (it.status === 'watched') {
+        fields.leftOn = t;
+        if (isTv && !('epLog' in fields)) fields.epLog = bankEps(it);
+      }
+      if (fields.status === 'watched' && !('watchedOn' in fields)) {
+        if (!it.watchedOn) fields.watchedOn = t;
+        else if (it.watchedOn !== t && it.leftOn !== t) { // seen again on a later day (same day = just a wrong tap)
+          fields.watchedOn = t;
+          if (!isTv && !('rewatches' in fields)) fields.rewatches = (it.rewatches || []).concat(it.watchedOn);
+        }
+      }
+      if (fields.status === 'watching') {
+        if (!('startedOn' in fields) && !it.startedOn) fields.startedOn = t;
+        fields.startedAt = now();
+      }
+      // new-season alerts: remember how many seasons were out when the show was finished / started
+      if (isTv && !('seenSeasons' in fields)) {
+        var out = seasonsOut(it);
+        if (fields.status === 'watched' && out) fields.seenSeasons = Math.max(out, it.seenSeasons || 0);
+        else if (fields.status === 'watching' && !it.seenSeasons && out) fields.seenSeasons = out;
+      }
+      // Picking a finished show back up: continue after what was already seen.
+      if (isTv && it.status === 'watched' && fields.status === 'watching' && !('progress' in fields)) {
+        var se = it.seasonEps || [], info = tv(it), seen = Math.min(it.seenSeasons || 0, se.length);
+        if (seen && info.seasonsOut > seen) {
+          if (epsUpTo(it.progress, se) < epsUpTo({ s: seen, e: se[seen - 1] }, se)) fields.progress = { s: seen, e: se[seen - 1] };
+        } else if (!it.progress && info.known && !it.ended) {
+          var la = lastAired(it);
+          if (la && (la.e < se[la.s - 1] || info.upcoming)) fields.progress = { s: la.s, e: la.e };
+        }
       }
     }
-    if (it.type === 'tv' && fields.progress && fields.progress.s > (it.seenSeasons || 0) && !('seenSeasons' in fields)) fields.seenSeasons = fields.progress.s;
+    if (isTv && 'progress' in fields) {
+      var np = epAt(fields.progress);
+      if (!('stopped' in fields)) fields.stopped = false;
+      if (np && np.s > (it.seenSeasons || 0) && !('seenSeasons' in fields)) fields.seenSeasons = np.s;
+      if (!('epLog' in fields)) {
+        var a = epsUpTo(it.progress, it.seasonEps), b = epsUpTo(np, it.seasonEps);
+        var n = a === null || b === null ? (np && it.progress && np.s === it.progress.s ? np.e - it.progress.e : np && np.e === 1 ? 1 : 0) : b - a;
+        // a big jump from nothing means "this is where I am", not "I watched all of this today"
+        if (n < 0 || n === 1 || (it.progress && n <= 30)) fields.epLog = logAdd(it.epLog, t.slice(0, 7), n);
+      }
+    }
+  }
+  function clocks(it) {
+    var u = Number(it.updatedAt) || 0, m = it.uAt, out = {}, max = 0;
+    if (m) GROUP_KEYS.forEach(function (g) { out[g] = Number(m[g]) || 0; max = Math.max(max, out[g]); });
+    // no group clocks, or edited since by an older version of the app: every group is as new as the item
+    if (!m || u > max) GROUP_KEYS.forEach(function (g) { out[g] = u; });
+    return out;
+  }
+  // opts.exact: store the fields as given (Undo), without the dates and history that normally follow from them.
+  function patch(id, fields, opts) {
+    var it = get(id);
+    if (!it) return undefined;
+    fields = Object.assign({}, fields || {});
+    delete fields.id; delete fields.uAt;
+    if ('rating' in fields) fields.rating = normRating(fields.rating);
+    if (!(opts && opts.exact)) follow(it, fields);
+    var t = Math.max(now(), (it.updatedAt || 0) + 1);
+    if ('rewatches' in fields) {
+      fields.rewatches = uniqDates(fields.rewatches);
+      var was = it.rewatches || [], rw = Object.assign({}, it.rwAt);
+      fields.rewatches.forEach(function (d) { if (was.indexOf(d) < 0) rw[d] = t; });
+      was.forEach(function (d) { if (fields.rewatches.indexOf(d) < 0) rw[d] = -t; });
+      fields.rwAt = rw;
+    }
     var metaTouched = META_FIELDS.some(function (f) { return f in fields; });
-    Object.assign(it, fields);
-    items[id] = it = sanitize(it);
-    it.updatedAt = Math.max(now(), (it.updatedAt || 0) + 1);
+    var c = clocks(it);
+    Object.keys(fields).forEach(function (f) { if (GROUP_OF[f]) c[GROUP_OF[f]] = t; });
+    it = sanitize(Object.assign({}, it, fields, { uAt: c }));
+    items[id] = it;
+    it.updatedAt = t;
     if (metaTouched) it.metaAt = Math.max(now(), (it.metaAt || 0) + 1);
     saveNow();
     emit('change', { id: id, item: it });
     scheduleSync();
     checkAlerts();
     return it;
+  }
+  // Undo: snapshot(id) before a change, restore(id, snap) to put status, dates, rewatches and progress back exactly.
+  // Watch a show again from the first episode. The earlier run stays on record: dated runs as an earlier watch, undated ones as episodes.
+  function startOver(id) {
+    var it = get(id);
+    if (!it || it.type !== 'tv') return undefined;
+    var fields = { status: 'watching', progress: null, startedOn: today(), stopped: false };
+    if (it.watchedOn) Object.assign(fields, { rewatches: (it.rewatches || []).concat(it.watchedOn), watchedOn: '', epLog: {} });
+    else {
+      var seen = it.status === 'watched' ? watchedEps(it) : epsUpTo(it.progress, it.seasonEps) || 0;
+      fields.epLog = logAdd(it.epLog, '?', Math.max(0, seen - logSum(it.epLog)));
+    }
+    return patch(id, fields);
+  }
+  function snapshot(id, whole) {
+    var it = get(id), o = {};
+    if (!it) return null;
+    if (whole) return clone(it);
+    UNDO_FIELDS.forEach(function (f) { o[f] = clone(it[f]); });
+    return o;
+  }
+  function restore(id, snap) {
+    if (!snap) return undefined;
+    var o = clone(snap);
+    ['id', 'updatedAt', 'metaAt', 'uAt', 'rwAt'].forEach(function (k) { delete o[k]; });
+    return patch(id, o, { exact: true });
   }
   function remove(id) { return patch(id, { deleted: true }); }
   function undelete(id) { return patch(id, { deleted: false }); }
@@ -335,13 +570,14 @@
   function metaUpdate(id, fields) {
     var it = items[id];
     if (!it) return;
-    var changed = false;
+    var changed = false, visible = false;
     Object.keys(fields).forEach(function (k) {
-      if (stable(it[k]) !== stable(fields[k])) { it[k] = fields[k]; changed = true; }
+      if (stable(it[k]) !== stable(fields[k])) { it[k] = fields[k]; changed = true; if (k !== 'detailsAt') visible = true; }
     });
     if (!changed) return;
     it.metaAt = Math.max(now(), (it.metaAt || 0) + 1);
-    saveSoon(); emitChangeSoon(); scheduleSync();
+    saveSoon();
+    if (visible) { emitChangeSoon(); scheduleSync(); } // "checked again, nothing new" needs no redraw and no upload
   }
 
   // ------------------------------------------------------------------ genres
@@ -394,9 +630,9 @@
     var attempt = 0;
     function go() {
       attempt++;
-      return fetch(url, opts).then(function (r) {
+      return fetchT(url, opts).then(function (r) {
         if (r.status === 429 && attempt < 6) {
-          var ra = parseFloat(r.headers.get('Retry-After'));
+          var ra = Math.min(15, parseFloat(r.headers.get('Retry-After')));
           return sleep((ra > 0 ? ra * 1000 : 600 * Math.pow(2, attempt - 1)) + Math.random() * 300).then(go);
         }
         if (r.status >= 500 && attempt < 3) return sleep(500 * attempt).then(go);
@@ -408,7 +644,7 @@
         return r.json();
       }, function (netErr) {
         if (attempt < 3) return sleep(700 * attempt).then(go);
-        throw tmdbErr('Network error: ' + (netErr && netErr.message), 0);
+        throw tmdbErr('Couldn’t reach the movie database. Check your connection.', 0);
       });
     }
     return go();
@@ -423,7 +659,7 @@
     if (type !== 'movie' && type !== 'tv') return null;
     return {
       key: type + '-' + r.id, tmdbId: r.id, type: type, title: r.title || r.name || r.original_title || r.original_name || '',
-      year: yearOf(r.release_date || r.first_air_date), poster: r.poster_path || null, backdrop: r.backdrop_path || null,
+      year: yearOf(r.release_date || r.first_air_date), releaseDate: r.release_date || r.first_air_date || '', poster: r.poster_path || null, backdrop: r.backdrop_path || null,
       overview: r.overview || '', popularity: r.popularity || 0, voteAverage: r.vote_average || 0, genreIds: r.genre_ids || [],
       _orig: r.original_title || r.original_name || '',
     };
@@ -435,8 +671,15 @@
     if (!query) return Promise.resolve([]);
     if (!hasTmdb()) { var e0 = []; e0.error = 'Add a TMDB key in Settings to search'; return Promise.resolve(e0); }
     return tmdb('/search/multi', { query: query, include_adult: 'false', page: 1 }).then(function (j) {
-      return (j.results || []).map(function (r) { return cleanResult(normResult(r)); }).filter(Boolean);
+      return (j.results || []).map(function (r) { return r && r.media_type === 'person' ? personResult(r) : cleanResult(normResult(r)); }).filter(Boolean);
     }).catch(function (e) { warn('search', e.message); var a = []; a.error = e.message; return a; });
+  }
+  // People in search results: {key:'person-1', type:'person', tmdbId, title: name, poster: photo, knownFor, titles:[…]}
+  function personResult(r) {
+    if (!r.id || !r.name) return null;
+    return { key: 'person-' + r.id, type: 'person', tmdbId: r.id, title: r.name, year: null, poster: r.profile_path || null, backdrop: null, overview: '',
+      popularity: r.popularity || 0, knownFor: r.known_for_department || '',
+      titles: (r.known_for || []).map(function (k) { return k.title || k.name; }).filter(Boolean).slice(0, 3) };
   }
   var trendingCache = null;
   function trending() {
@@ -446,7 +689,7 @@
       var l = (j.results || []).map(function (r) { return cleanResult(normResult(r)); }).filter(Boolean);
       trendingCache = { at: now(), list: l };
       return l.slice();
-    }).catch(function (e) { warn('trending', e.message); return []; });
+    }).catch(function (e) { warn('trending', e.message); var a = []; a.error = e.message; return a; });
   }
 
   // ------------------------------------------------------------------ matching
@@ -509,7 +752,7 @@
   function metaFromResult(r) {
     return {
       tmdbId: r.tmdbId, type: r.type, title: r.title, year: r.year, poster: r.poster || null, backdrop: r.backdrop || null,
-      genres: genreNames(r.type, r.genreIds), overview: r.overview || '',
+      genres: genreNames(r.type, r.genreIds), overview: r.overview || '', releaseDate: r.type === 'movie' && isDate(r.releaseDate) ? r.releaseDate : '',
     };
   }
   // IMDb id first: /find/{imdbId} -> {c, sc} in findMatch's shape, or null (then fall back to title search).
@@ -520,7 +763,7 @@
       var tv = (j.tv_results || []).map(function (r) { return normResult(r, 'tv'); }).filter(Boolean);
       var l = type === 'tv' ? tv.concat(mv) : type === 'movie' ? mv.concat(tv) : mv.concat(tv);
       return l.length ? { c: l[0], sc: { exact: true, diff: null, s: 999 }, byImdb: true } : null;
-    }, function (e) { if (e && e.status === 401) throw e; warn('find', imdbId, e && e.message); return null; });
+    }, function (e) { if (e && (e.status === 401 || !e.status)) throw e; warn('find', imdbId, e && e.message); return null; });
   }
   function matchItem(id) {
     var it = items[id];
@@ -570,12 +813,12 @@
     importState_ = { done: total - todo.length, total: total, running: true, error: '' };
     emit('import', importState());
     var queue = todo.map(function (i) { return i.id; });
-    var fatal = null;
+    var fatal = null, failed = 0;
     function worker() {
       if (fatal || !queue.length) return Promise.resolve();
       var id = queue.shift();
       return matchItem(id).catch(function (e) {
-        if (e && e.status === 401) fatal = e; else warn('match failed', id, e && e.message);
+        if (e && e.status === 401) fatal = e; else { failed++; warn('match failed', id, e && e.message); }
       }).then(function () {
         importState_.done = Math.min(total, importState_.done + 1);
         emit('import', importState());
@@ -587,7 +830,8 @@
     }).then(function () {
       saveNow();
       importState_.running = false;
-      if (fatal) importState_.error = 'TMDB key rejected';
+      if (fatal) importState_.error = 'The movie database rejected the key.';
+      else if (failed) importState_.error = 'Couldn’t reach the movie database. ' + failed + (failed === 1 ? ' title still needs its' : ' titles still need their') + ' poster and details.';
       else { importMeta.total = 0; importState_.done = importState_.total; }
       saveImportMeta();
       importPromise = null;
@@ -615,6 +859,23 @@
     var ne = j.next_episode_to_air && j.next_episode_to_air.runtime;
     return le || ne || null;
   }
+  // Seasons that are really out: TMDB lists announced seasons too (no episodes or no date yet).
+  function airedSeasonsOf(j) {
+    var le = j.last_episode_to_air, t = today();
+    if (le && le.season_number > 0) return le.season_number;
+    return (j.seasons || []).filter(function (x) { return x.season_number > 0 && x.episode_count > 0 && (!x.air_date || x.air_date <= t); }).length;
+  }
+  function lastEpOf(j) {
+    var n = j.last_episode_to_air;
+    return n && isDate(n.air_date) && n.season_number > 0 ? { date: n.air_date, s: n.season_number, e: n.episode_number || 0, name: '' } : null;
+  }
+  // The date it reaches cinemas (or streaming) in this country; TMDB's main date is often a festival premiere.
+  function releaseOf(j) {
+    var l = ((j.release_dates && j.release_dates.results) || []).filter(function (x) { return x.iso_3166_1 === (settingsObj.region || 'US'); })[0];
+    var d = ((l && l.release_dates) || []).filter(function (x) { return x.type >= 2 && x.type <= 6 && isDate(String(x.release_date).slice(0, 10)); })
+      .map(function (x) { return String(x.release_date).slice(0, 10); }).sort();
+    return d[0] || (isDate(j.release_date) ? j.release_date : '');
+  }
   function nextEpOf(j) {
     var n = j.next_episode_to_air;
     return n && isDate(n.air_date) ? { date: n.air_date, s: n.season_number || 0, e: n.episode_number || 0, name: n.name || '' } : null;
@@ -638,11 +899,12 @@
       genres: (j.genres || []).map(function (g) { return g.name; }), overview: j.overview || undefined,
       imdbId: j.imdb_id || (j.external_ids && j.external_ids.imdb_id) || null, detailsAt: now(),
     };
-    if (type === 'movie') m.runtime = j.runtime || null;
+    if (type === 'movie') { m.runtime = j.runtime || null; m.releaseDate = releaseOf(j); }
     else {
       m.epRuntime = epRuntimeOf(j); m.seasons = j.number_of_seasons || null; m.episodes = j.number_of_episodes || null;
       m.seasonEps = seasonData(j);
-      m.nextEp = nextEpOf(j);
+      m.nextEp = nextEpOf(j); m.lastEp = lastEpOf(j); m.airedSeasons = airedSeasonsOf(j);
+      m.ended = /^(ended|canceled|cancelled)$/i.test(j.status || '');
     }
     if (j['watch/providers']) m.streamIds = streamIdsOf(j['watch/providers'], settingsObj.region || 'US');
     Object.keys(m).forEach(function (k) { if (m[k] === undefined) delete m[k]; });
@@ -656,7 +918,11 @@
     if (cur.type === 'movie' && !m.runtime && cur.runtime) delete m.runtime;
     if (cur.type === 'tv' && !m.epRuntime && cur.epRuntime) delete m.epRuntime;
     // seenSeasons: the season count known when the show was imported / marked watched or watching
-    if (cur.type === 'tv' && m.seasons && cur.seenSeasons == null && cur.status !== 'watchlist') m.seenSeasons = m.seasons;
+    if (cur.type === 'tv' && m.airedSeasons && cur.status !== 'watchlist') {
+      if (cur.seenSeasons == null) m.seenSeasons = m.airedSeasons;
+      // saved by an older version that also counted announced seasons
+      else if (cur.airedSeasons == null && cur.seenSeasons > m.airedSeasons && !(cur.progress && cur.progress.s > m.airedSeasons)) m.seenSeasons = m.airedSeasons;
+    }
     if (m.streamIds) {
       var was = cur.streamIds;
       if (m.streamIds.length && was && !was.length) m.streamSince = now();   // became streamable since we last looked
@@ -684,11 +950,12 @@
       var it = items[id];
       if (!it || !hasTmdb() || !(force ? (!it.deleted && it.tmdbId) : needsEnrich(it))) return;
       var type = it.type, tid = it.tmdbId;
-      return tmdb('/' + type + '/' + tid, { append_to_response: 'external_ids,watch/providers' }).then(function (j) {
+      return tmdb('/' + type + '/' + tid, { append_to_response: 'external_ids,watch/providers' + (type === 'movie' ? ',release_dates' : '') }).then(function (j) {
         var cur = items[id];
         if (cur && cur.tmdbId === tid && cur.type === type) {
           var m = metaFromDetails(type, j);
           delete m.title; delete m.overview;
+          detailsCache.delete(ckOf(type, tid)); // the title page must not show older facts than the library
           applyMeta(id, m);
         }
       }).catch(function (e) {
@@ -714,22 +981,28 @@
   }
 
   // ------------------------------------------------------------------ add / rematch
+  // A title that was removed earlier (its rating and notes are still in the tombstone).
+  function findRemoved(type, tmdbId) {
+    tmdbId = Number(tmdbId);
+    return all().filter(function (i) { return i.deleted && i.type === type && i.tmdbId === tmdbId; }).sort(function (a, b) { return b.updatedAt - a.updatedAt; })[0];
+  }
   function add(result, status) {
-    if (!result || !result.tmdbId) return undefined;
+    if (!result || !result.tmdbId || result.type === 'person') return undefined;
     var type = result.type === 'tv' ? 'tv' : 'movie';
     status = status || 'watchlist';
     var ex = findByTmdb(type, result.tmdbId);
     if (ex) { if (status && ex.status !== status) patch(ex.id, { status: status }); return items[ex.id]; }
-    var id = type + '-' + result.tmdbId;
-    var tomb = items[id];
-    var it = blankItem(id);
+    var gone = findRemoved(type, result.tmdbId);
+    if (gone) { patch(gone.id, { deleted: false, status: status, addedAt: now() }); enrichOne(gone.id, true); return items[gone.id]; }
+    var id = type + '-' + result.tmdbId, base = id, n = 2;
+    while (has(items, id)) id = base + '-' + n++; // that id belongs to an entry that was matched to another title since
+    var it = blankItem(id), t = now();
     Object.assign(it, metaFromResult(Object.assign({}, result, { type: type })), { match: 'ok', status: status });
     if (status === 'watched') it.watchedOn = today();
-    if (status === 'watching') it.startedOn = today();
-    var t = now();
-    it.addedAt = t;
-    it.updatedAt = Math.max(t, tomb ? (tomb.updatedAt || 0) + 1 : 0);
-    it.metaAt = Math.max(t, tomb ? (tomb.metaAt || 0) + 1 : 0);
+    if (status === 'watching') { it.startedOn = today(); it.startedAt = t; }
+    it.addedAt = it.updatedAt = it.metaAt = t;
+    // only the status is new information: a rating or note another device already has must win over these blanks
+    it.uAt = { watch: t, life: t };
     items[id] = sanitize(it);
     saveNow();
     emit('change', { id: id, item: items[id] });
@@ -737,20 +1010,27 @@
     enrichOne(id);
     return items[id];
   }
+  // Returns the updated item, or undefined when that title is already in the library as another entry.
   function rematch(id, result) {
-    var it = items[id];
-    if (!it || !result || !result.tmdbId) return undefined;
+    var it = get(id);
+    if (!it || !result || !result.tmdbId || result.type === 'person') return undefined;
+    var dup = findByTmdb(result.type, result.tmdbId);
+    if (dup && dup.id !== id) return undefined;
+    var same = it.tmdbId === result.tmdbId && it.type === result.type;
     var m = metaFromResult(result);
     Object.assign(m, { match: 'ok', runtime: null, epRuntime: null, seasons: null, episodes: null, seasonEps: [], imdbId: null, detailsAt: 0,
-      seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null });
+      seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null, lastEp: null, ended: false, airedSeasons: null });
+    if (!same) { m.progress = null; m.epLog = {}; }
     delete importFailed[id]; saveImportMeta();
-    var r = patch(id, m);
+    var r = patch(id, m, { exact: true });
     enrichOne(id);
     return r;
   }
 
   // ------------------------------------------------------------------ details
-  var detailsCache = new Map();
+  var detailsCache = new Map(); // key -> {p, at}; refetched after a few hours, since an installed app can stay open for days
+  var DETAILS_TTL = 6 * 3600e3;
+  function ckOf(type, tmdbId) { return type + '-' + tmdbId + '-' + (settingsObj.region || 'US'); }
   function pickTrailer(videos) {
     var v = ((videos && videos.results) || []).filter(function (x) { return x.site === 'YouTube' && x.key; });
     function rank(x) {
@@ -814,8 +1094,8 @@
     type = type === 'tv' ? 'tv' : 'movie';
     tmdbId = Number(tmdbId);
     var region = settingsObj.region || 'US';
-    var ck = type + '-' + tmdbId + '-' + region;
-    if (detailsCache.has(ck)) return detailsCache.get(ck);
+    var ck = ckOf(type, tmdbId), hit = detailsCache.get(ck);
+    if (hit && now() - hit.at < DETAILS_TTL) return hit.p;
     var append = 'credits,recommendations,similar,videos,external_ids,watch/providers,' + (type === 'movie' ? 'release_dates' : 'content_ratings');
     var p = tmdb('/' + type + '/' + tmdbId, { append_to_response: append }).then(function (j) {
       var meta = metaFromDetails(type, j);
@@ -837,7 +1117,7 @@
         certification: certOf(type, j, region),
         voteAverage: j.vote_average || 0, voteCount: j.vote_count || 0,
         imdbId: meta.imdbId || null, poster: j.poster_path || null, backdrop: j.backdrop_path || null,
-        releaseDate: j.release_date || j.first_air_date || '', lastAirDate: j.last_air_date || '',
+        releaseDate: (type === 'movie' ? releaseOf(j) : j.first_air_date) || '', lastAirDate: j.last_air_date || '',
         nextEpisode: j.next_episode_to_air ? { date: j.next_episode_to_air.air_date || '', s: j.next_episode_to_air.season_number, e: j.next_episode_to_air.episode_number, name: j.next_episode_to_air.name || '' } : null,
         cast: ((j.credits && j.credits.cast) || []).slice(0, 12).map(function (c) { return { id: c.id || null, name: c.name, character: c.character || '', profile: c.profile_path || null }; }),
         crew: crewOf(j),
@@ -848,8 +1128,10 @@
       try { applyDetailsToItem(type, tmdbId, j); } catch (e) { warn('apply details', e); }
       return d;
     });
-    p.catch(function () { detailsCache.delete(ck); });
-    detailsCache.set(ck, p);
+    if (hit) p = p.catch(function (e) { if (e && e.status) throw e; return hit.p; }); // offline: older facts beat an error
+    var entry = { p: p, at: now() };
+    p.catch(function () { if (detailsCache.get(ck) === entry) detailsCache.delete(ck); });
+    detailsCache.set(ck, entry);
     return p;
   }
 
@@ -864,7 +1146,7 @@
     if (scoresMem[imdbId]) return scoresMem[imdbId];
     var url = 'https://www.omdbapi.com/?i=' + encodeURIComponent(imdbId) + '&apikey=' + encodeURIComponent(key);
     var na = function (v) { return v && v !== 'N/A' ? String(v) : null; };
-    var p = fetch(url).then(function (r) { if (!r.ok) throw new Error('OMDb ' + r.status); return r.json(); }).then(function (j) {
+    var p = fetchT(url).then(function (r) { if (!r.ok) throw new Error('OMDb ' + r.status); return r.json(); }).then(function (j) {
       var v = null;
       if (j && j.Response !== 'False') {
         var R = {};
@@ -876,12 +1158,12 @@
       }
       var cc = readJSON('reel.scores', {});
       // prune old entries to keep the cache small
-      Object.keys(cc).forEach(function (k) { if (now() - cc[k].t > 7 * DAY) delete cc[k]; });
+      Object.keys(cc).forEach(function (k) { if (now() - cc[k].t > 90 * DAY) delete cc[k]; });
       cc[imdbId] = { t: now(), v: v };
       writeJSON('reel.scores', cc);
       delete scoresMem[imdbId];
       return v ? Object.assign({}, v) : null;
-    }).catch(function (e) { delete scoresMem[imdbId]; warn('scores', e && e.message); return null; });
+    }).catch(function (e) { delete scoresMem[imdbId]; warn('scores', e && e.message); return c && c.v ? Object.assign({}, c.v) : null; }); // limit reached or offline: last known scores
     scoresMem[imdbId] = p;
     return p;
   }
@@ -932,38 +1214,51 @@
   var dismissed = null, lastAlertSig = null;
   function dismissedMap() { if (!dismissed) dismissed = readJSON('reel.dismissed', {}); return dismissed; }
   var WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function daysAway(date) { return Math.round((parseLocal(date) - parseLocal(today())) / DAY); }
   function dayLabel(date) {
     var d = Math.round((parseLocal(date) - parseLocal(today())) / DAY);
-    return d <= 0 ? 'today' : d === 1 ? 'tomorrow' : WD[new Date(parseLocal(date)).getDay()];
+    var wd = WD[new Date(parseLocal(date)).getDay()];
+    return d <= 0 ? 'today' : d === 1 ? 'tomorrow' : d < 7 ? wd : wd + ', ' + MON[+date.slice(5, 7) - 1] + ' ' + (+date.slice(8, 10));
   }
+  // Kinds: season, episode (shows you follow), release and streaming (watchlist). Soonest / most recent first.
   function computeAlerts() {
     var out = [], dm = dismissedMap(), mine = settingsObj.myServices || [];
-    var t0 = parseLocal(today());
     list().forEach(function (i) {
-      if (!i.tmdbId) return;
-      if (i.type === 'tv' && (i.status === 'watched' || i.status === 'watching')) {
-        var ne = i.nextEp, neT = ne ? parseLocal(ne.date) : 0;
-        var premierePending = ne && ne.e === 1 && ne.s > (i.seenSeasons || 0) && neT >= t0;
-        if (i.seenSeasons && i.seasons > i.seenSeasons && !premierePending) {
-          var n = i.seasons - i.seenSeasons;
-          out.push({ id: 'season:' + i.id + ':' + i.seasons, kind: 'season', itemId: i.id, season: i.seasons,
-            text: n > 1 ? i.title + ': ' + n + ' new seasons' : i.title + ': Season ' + i.seasons + ' is out', at: i.metaAt || i.detailsAt || 0 });
+      if (!i.tmdbId || i.stopped) return;
+      var ne = i.nextEp && i.nextEp.s > 0 ? i.nextEp : null, away = ne ? daysAway(ne.date) : -1;
+      if (i.type === 'tv' && i.status !== 'watchlist') {
+        var have = seasonsOut(i), n = i.seenSeasons ? have - i.seenSeasons : 0;
+        // a season that premieres today is announced once, by the premiere line below
+        if (n > 0 && !(ne && ne.e === 1 && ne.s === have && away === 0 && n === 1)) {
+          out.push({ id: 'season:' + i.id + ':' + have, kind: 'season', itemId: i.id, season: have,
+            text: n > 1 ? i.title + ': ' + n + ' new seasons' : i.title + ': Season ' + have + ' is out', at: i.metaAt || i.detailsAt || 0, days: 0 });
         }
-        if (ne && neT >= t0 && neT - t0 <= 14 * DAY) {
-          var when = dayLabel(ne.date), cap = when.charAt(0).toUpperCase() + when.slice(1);
-          out.push({ id: 'episode:' + i.id + ':' + ne.s + 'x' + ne.e, kind: 'episode', itemId: i.id, date: ne.date, s: ne.s, e: ne.e,
-            text: ne.e === 1 ? i.title + ': Season ' + ne.s + ' premieres ' + when : i.title + ': New episode ' + cap, at: neT });
+      }
+      if (i.type === 'tv' && ne && away >= 0 && away <= 14 && (i.status !== 'watchlist' || ne.e === 1)) {
+        var when = dayLabel(ne.date), cap = when.charAt(0).toUpperCase() + when.slice(1);
+        out.push({ id: 'episode:' + i.id + ':' + ne.s + 'x' + ne.e, kind: 'episode', itemId: i.id, date: ne.date, s: ne.s, e: ne.e,
+          text: ne.e === 1 ? i.title + ': ' + (ne.s === 1 ? 'Premieres ' : 'Season ' + ne.s + ' premieres ') + when : i.title + ': New episode ' + cap, at: parseLocal(ne.date), days: away });
+      }
+      if (i.status !== 'watchlist') return;
+      if (i.type === 'movie' && i.releaseDate) {
+        var d = daysAway(i.releaseDate);
+        // only if it was saved before it came out: older films need no announcement
+        if (d <= 14 && d >= -21 && parseLocal(i.releaseDate) > i.addedAt - DAY) {
+          out.push({ id: 'release:' + i.id + (d > 0 ? ':soon' : ''), kind: 'release', itemId: i.id, date: i.releaseDate,
+            text: i.title + ': ' + (d > 0 ? 'Comes out ' + dayLabel(i.releaseDate) : 'Out now'), at: parseLocal(i.releaseDate), days: Math.max(0, d) });
         }
-      } else if (i.type === 'movie' && i.status === 'watchlist' && i.streamIds && i.streamIds.length) {
+      }
+      if (i.streamIds && i.streamIds.length) {
         var onMine = i.streamIds.filter(function (p) { return mine.indexOf(p) >= 0; });
-        if (!onMine.length && !i.streamSince) return;
+        if (!i.streamSince && (i.type === 'tv' || !onMine.length)) return;
         var ids = onMine.length ? onMine : i.streamIds;
         var names = ids.map(providerName).filter(Boolean);
         out.push({ id: 'streaming:' + i.id + ':' + ids.join('.'), kind: 'streaming', itemId: i.id, providers: ids,
-          text: names.length ? i.title + ' is streaming on ' + names.slice(0, 2).join(' & ') : i.title + ' is now streaming', at: i.streamSince || i.detailsAt || 0 });
+          text: names.length ? i.title + ' is streaming on ' + names.slice(0, 2).join(' & ') : i.title + ' is now streaming', at: i.streamSince || i.detailsAt || 0, days: 0 });
       }
     });
-    return out.filter(function (a) { return !dm[a.id]; }).sort(function (a, b) { return b.at - a.at; });
+    return out.filter(function (a) { return !dm[a.id]; }).sort(function (a, b) { return a.days - b.days || b.at - a.at; });
   }
   function alerts() { return computeAlerts(); }
   function checkAlerts() {
@@ -980,6 +1275,7 @@
     Object.keys(dm).forEach(function (k) { if (now() - dm[k] > 365 * DAY) delete dm[k]; });
     writeJSON('reel.dismissed', dm);
     checkAlerts();
+    scheduleSync();
   }
 
   // ------------------------------------------------------------------ people
@@ -987,7 +1283,8 @@
   function person(id) {
     id = Number(id);
     if (!id) return Promise.reject(new Error('No person id'));
-    if (personCache.has(id)) return personCache.get(id);
+    var hit = personCache.get(id);
+    if (hit && now() - hit.at < DAY) return hit.p;
     var p = tmdb('/person/' + id, { append_to_response: 'combined_credits,external_ids' }).then(function (j) {
       var byKey = {}, out = [];
       function addC(r, isCast) {
@@ -1023,21 +1320,59 @@
       };
     });
     p.catch(function () { personCache.delete(id); });
-    personCache.set(id, p);
+    personCache.set(id, { p: p, at: now() });
     return p;
   }
 
   // ------------------------------------------------------------------ merge (sync + backup import)
+  function pickF(it, fields) { var o = {}; fields.forEach(function (f) { if (it[f] !== undefined) o[f] = it[f]; }); return o; }
+  // Same clock on both sides but different content: every device must choose the same one, or they'd rewrite the file forever.
+  function tieWinner(L, R, fields, preferRemote) {
+    if (preferRemote) return R;
+    return stable(pickF(L, fields)) >= stable(pickF(R, fields)) ? L : R;
+  }
   function mergeItem(L, R, preferRemoteOnTie) {
-    var rU = Number(R.updatedAt) || 0, lU = Number(L.updatedAt) || 0;
-    var rM = Number(R.metaAt) || 0, lM = Number(L.metaAt) || 0;
-    var userW = (rU > lU || (preferRemoteOnTie && rU === lU)) ? R : L;
-    var metaW = (rM > lM || (preferRemoteOnTie && rM === lM) || (!L.tmdbId && R.tmdbId && rM >= lM)) ? R : L;
-    var out = Object.assign({}, L, userW);
-    META_FIELDS.forEach(function (f) { if (f in metaW) out[f] = clone(metaW[f]); });
-    USER_FIELDS.forEach(function (f) { if (f in userW) out[f] = clone(userW[f]); });
+    L = sanitize(Object.assign({}, L)); R = sanitize(Object.assign({}, R));
+    var cl = clocks(L), cr = clocks(R), c = {}, out = {}, side = {};
+    var rM = R.metaAt, lM = L.metaAt;
+    // fields this version doesn't know (written by a newer one) are carried along
+    Object.keys(Object.assign({}, L, R)).forEach(function (k) {
+      if (!(k in L)) out[k] = clone(R[k]);
+      else if (!(k in R) || stable(L[k]) === stable(R[k])) out[k] = clone(L[k]);
+      else out[k] = clone((R.updatedAt > L.updatedAt ? R : L.updatedAt > R.updatedAt ? L : tieWinner(L, R, [k], preferRemoteOnTie))[k]);
+    });
+    GROUP_KEYS.forEach(function (g) {
+      var W = cr[g] > cl[g] ? R : cl[g] > cr[g] ? L : tieWinner(L, R, GROUPS[g], preferRemoteOnTie);
+      side[g] = W; c[g] = Math.max(cl[g], cr[g]);
+      GROUPS[g].forEach(function (f) { out[f] = clone(W[f]); });
+    });
+    var O = side.watch === L ? R : L;
+    // seenSeasons may be filled in by a background refresh, which has no clock of its own
+    if (cl.watch === cr.watch) out.seenSeasons = Math.max(L.seenSeasons || 0, R.seenSeasons || 0) || null;
+    else if (!out.seenSeasons) out.seenSeasons = O.seenSeasons;
+    // A title added here as new while another device already had it (this one hadn't synced yet): keep that history.
+    var W2 = side.watch;
+    if (W2.uAt && W2.uAt.watch === W2.addedAt && !O.deleted && clocks(O).life < W2.addedAt && O.status !== 'watchlist') {
+      if (W2.status === 'watchlist') GROUPS.watch.forEach(function (f) { out[f] = clone(O[f]); });
+      else if (W2.status === 'watched' && O.watchedOn && O.watchedOn < W2.watchedOn && O.type === 'movie') out.rewatches = out.rewatches.concat(O.watchedOn);
+      out.addedAt = O.addedAt;
+    }
+    // rewatches: each date on its own, so one logged on each device both survive
+    var rw = {}, dates = {}, src = side.rewatch;
+    [L, R].forEach(function (x) { x.rewatches.concat(Object.keys(x.rwAt)).forEach(function (d) { dates[d] = 1; }); });
+    out.rewatches = uniqDates(out.rewatches.concat(Object.keys(dates)).filter(function (d) {
+      var a = L.rwAt[d] || 0, b = R.rwAt[d] || 0, v = Math.abs(b) > Math.abs(a) ? b : a;
+      if (v) { rw[d] = v; return v > 0; }
+      return src.rewatches.indexOf(d) >= 0 || !dates[d];
+    }));
+    out.rwAt = rw;
+    // edited after it was deleted on the other device: the edit wins
+    if (out.deleted && GROUP_KEYS.some(function (g) { return g !== 'life' && c[g] > c.life; })) out.deleted = false;
+    var metaW = rM > lM || (!L.tmdbId && R.tmdbId && rM >= lM) ? R : lM > rM || (!R.tmdbId && L.tmdbId) ? L : tieWinner(L, R, META_FIELDS, preferRemoteOnTie);
+    META_FIELDS.forEach(function (f) { out[f] = clone(metaW[f]); });
     out.id = L.id;
-    out.updatedAt = Math.max(lU, rU);
+    out.updatedAt = Math.max(L.updatedAt, R.updatedAt);
+    out.uAt = L.uAt || R.uAt ? c : null;
     out.metaAt = Math.max(lM, rM);
     return sanitize(out);
   }
@@ -1046,13 +1381,42 @@
     var changed = 0;
     Object.keys(remote || {}).forEach(function (id) {
       var R = remote[id];
-      if (!R || typeof R !== 'object') return;
+      if (!R || typeof R !== 'object' || id === '__proto__') return;
       R = Object.assign({}, R, { id: id });
-      var L = items[id];
+      var L = get(id);
       var next = L ? mergeItem(L, R, preferRemoteOnTie) : sanitize(R);
       if (!L || stable(L) !== stable(next)) { items[id] = next; changed++; }
     });
-    return changed;
+    return changed + foldDuplicates();
+  }
+  // The same title under two ids (added on two devices, or restored from a backup): fold into one, keeping everything.
+  // Both devices compute the same result, so this settles instead of bouncing back and forth.
+  function foldDuplicates() {
+    var by = {}, n = 0;
+    list().forEach(function (i) { if (i.tmdbId && i.match === 'ok') (by[i.type + '-' + i.tmdbId] = by[i.type + '-' + i.tmdbId] || []).push(i); });
+    Object.keys(by).forEach(function (k) {
+      var l = by[k].sort(function (a, b) { return (/^seed-/.test(b.id) - /^seed-/.test(a.id)) || (a.id < b.id ? -1 : 1); });
+      for (var x = 1; x < l.length; x++) {
+        if (/^seed-/.test(l[x].id)) continue; // two rows of the original import: more likely a wrong match than a duplicate
+        var K = items[l[0].id], D = l[x], t = Math.max(K.updatedAt, D.updatedAt) + 1;
+        var m = mergeItem(K, Object.assign({}, D, { id: K.id }));
+        if (!m.rating) m.rating = K.rating || D.rating;
+        if (K.notes && D.notes && K.notes !== D.notes) m.notes = K.notes + '\n\n' + D.notes; else m.notes = K.notes || D.notes;
+        m.favorite = K.favorite || D.favorite;
+        if (K.status === 'watched' && D.status === 'watched' && K.watchedOn && D.watchedOn && K.watchedOn !== D.watchedOn) {
+          m.watchedOn = K.watchedOn > D.watchedOn ? K.watchedOn : D.watchedOn;
+          if (K.type === 'movie') { m.rewatches = m.rewatches.concat(K.watchedOn, D.watchedOn); }
+        }
+        m.rewatches = uniqDates(m.rewatches.concat(K.rewatches, D.rewatches)).filter(function (d) { return d !== m.watchedOn; });
+        m.addedAt = Math.min(K.addedAt, D.addedAt); m.deleted = false; m.rwAt = {};
+        m.updatedAt = t; m.uAt = {}; GROUP_KEYS.forEach(function (g) { m.uAt[g] = t; });
+        items[K.id] = sanitize(m);
+        var cd = clocks(D); cd.life = t;
+        items[D.id] = sanitize(Object.assign({}, D, { deleted: true, updatedAt: t, uAt: cd }));
+        n++;
+      }
+    });
+    return n;
   }
 
   // ------------------------------------------------------------------ sync (GitHub: secret gist or private repo)
@@ -1081,11 +1445,13 @@
     token = token || settingsObj.ghToken;
     var req = { method: method, headers: { Authorization: 'Bearer ' + token, Accept: opts.accept || 'application/vnd.github+json' }, cache: 'no-store' };
     if (body !== undefined) { req.headers['Content-Type'] = 'application/json'; req.body = JSON.stringify(body); }
-    return fetch(GH + path, req).then(function (r) {
+    return fetchT(GH + path, req, 30000).then(function (r) {
       if (r.status === 401) throw ghErr('Token rejected', 401);
       if (!r.ok) {
         return r.json().catch(function () { return {}; }).then(function (j) {
-          throw ghErr((j && j.message) || ('GitHub error ' + r.status), r.status);
+          var m = r.status === 403 && /rate limit/i.test((j && j.message) || '') ? 'GitHub is busy, will try again soon' : r.status === 403 ? 'The sync token can’t open your library'
+            : r.status >= 500 ? 'GitHub is having problems, will try again soon' : (j && j.message) || ('GitHub error ' + r.status);
+          throw ghErr(m, r.status);
         });
       }
       if (r.status === 204) return null;
@@ -1096,7 +1462,9 @@
     // settings carry only the user's own overrides (never config.js values)
     return {
       version: 1, app: 'reel', updatedAt: now(),
-      settings: { tmdbKey: settingsObj.tmdbKey || '', omdbKey: settingsObj.omdbKey || '', region: settingsObj.region || 'US', at: settingsObj.keysAt || 0 },
+      settings: { tmdbKey: settingsObj.tmdbKey || '', omdbKey: settingsObj.omdbKey || '', region: settingsObj.region || 'US', at: settingsObj.keysAt || 0,
+        myServices: settingsObj.myServices || [], svcAt: settingsObj.svcAt || 0 },
+      dismissed: dismissedMap(),
       items: items,
     };
   }
@@ -1109,14 +1477,21 @@
     // settings: adopt remote keys when local is empty, or when remote changed them more recently
     var rs = remote.settings || {}, sp = { __fromSync: true }, adopt = (Number(rs.at) || 0) > (settingsObj.keysAt || 0);
     ['tmdbKey', 'omdbKey'].forEach(function (k) {
-      if (rs[k] && (!settingsObj[k] || (adopt && rs[k] !== settingsObj[k]))) sp[k] = rs[k];
+      var v = cfgStr(rs[k]);
+      if (adopt ? v !== settingsObj[k] : (v && !settingsObj[k] && !settingsObj.keysAt)) sp[k] = v;
     });
+    if ((Number(rs.svcAt) || 0) > (settingsObj.svcAt || 0)) { sp.myServices = rs.myServices; sp.svcAt = Number(rs.svcAt); }
+    // alerts dismissed on another device
+    var dm = dismissedMap(), rd = remote.dismissed && typeof remote.dismissed === 'object' ? remote.dismissed : {}, dn = 0;
+    Object.keys(rd).forEach(function (k) { var t = Number(rd[k]) || 0; if (t > (Number(dm[k]) || 0) && now() - t < 365 * DAY) { dm[k] = t; dn++; } });
+    if (dn) { writeJSON('reel.dismissed', dm); setTimeout(checkAlerts, 0); }
     if (rs.region && adopt && rs.region !== settingsObj.region) sp.region = rs.region;
     if (Object.keys(sp).length > 1) { if (adopt) sp.keysAt = Number(rs.at) || 0; setSettings(sp); }
     if (changed) { saveNow(); emit('change', { batch: true, sync: true }); }
     var mine = payload();
-    var rsCmp = { tmdbKey: rs.tmdbKey || '', omdbKey: rs.omdbKey || '', region: rs.region || 'US', at: Number(rs.at) || 0 };
-    var differs = stable(mine.items) !== stable(rItems) || stable(mine.settings) !== stable(rsCmp);
+    var rsCmp = { tmdbKey: rs.tmdbKey || '', omdbKey: rs.omdbKey || '', region: rs.region || 'US', at: Number(rs.at) || 0, myServices: rs.myServices || [], svcAt: Number(rs.svcAt) || 0 };
+    var dmNew = Object.keys(dm).some(function (k) { return dm[k] > (Number(rd[k]) || 0); });
+    var differs = stable(mine.items) !== stable(rItems) || stable(mine.settings) !== stable(rsCmp) || dmNew;
     return { changed: changed, differs: differs, after: function () { if (changed && hasTmdb()) { runImport(); enrichAll(); } } };
   }
 
@@ -1139,7 +1514,7 @@
     var getText = (f.truncated || typeof f.content !== 'string') && f.raw_url
       ? fetch(f.raw_url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw ghErr('Could not read gist', r.status); return r.text(); })
       : Promise.resolve(f.content || '');
-    return getText.then(function (t) { try { return JSON.parse(t); } catch (e) { return null; } });
+    return getText.then(parseDoc);
   }
   function gistVersion(g) { return (g && g.history && g.history[0] && g.history[0].version) || (g && g.updated_at) || ''; }
   function doGistSync(retried, attempt) {
@@ -1185,7 +1560,16 @@
     return '/repos/' + encodeURIComponent(c.owner) + '/' + encodeURIComponent(c.repo) + '/contents/' +
       c.path.split('/').map(encodeURIComponent).join('/');
   }
-  function parseDoc(t) { if (!t) return null; try { return JSON.parse(t); } catch (e) { warn('sync file is not valid JSON'); return null; } }
+  // An unreadable file is never overwritten on its own: it may hold ratings this device doesn't have.
+  var forceWrite = false;
+  function parseDoc(t) {
+    if (!t || !String(t).trim()) return null;
+    try { return JSON.parse(t); } catch (e) {
+      warn('sync file is not valid JSON');
+      if (forceWrite) return null;
+      throw ghErr('The synced copy is damaged. Your library is safe on this device.', 422);
+    }
+  }
   // -> {sha, data} or null when the file doesn't exist yet
   function repoRead() {
     var c = CFG.sync, url = repoPath() + '?ref=' + encodeURIComponent(c.branch);
@@ -1229,16 +1613,21 @@
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(function () { syncTimer = null; sync(); }, 2500);
   }
-  function sync() {
+  // opts.force: replace a damaged remote file with this device's library.
+  function sync(opts) {
+    if (opts && opts.force) forceWrite = true;
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
     if (!syncProvider()) { setSyncState({ status: 'off' }); return Promise.resolve(syncState()); }
     if (syncPromise) { syncAgain = true; return syncPromise; }
     setSyncState({ status: 'busy' });
     var run = syncProvider() === 'gist' ? doGistSync() : doRepoSync();
     syncPromise = run.then(function () {
-      setSyncState({ status: 'idle', last: now(), error: '' });
+      forceWrite = false;
+      setSyncState({ status: 'idle', last: now(), error: '', code: 0 });
     }, function (e) {
+      forceWrite = false;
       warn('sync', e && e.message);
-      setSyncState({ status: 'error', error: e && e.status === 401 ? 'Token rejected' : (e && e.message) || 'Sync failed' });
+      setSyncState({ status: 'error', error: e && e.status === 401 ? 'Token rejected' : (e && e.message) || 'Sync failed', code: (e && e.status) || 0 });
     }).then(function () {
       syncPromise = null;
       if (syncAgain) { syncAgain = false; return sync(); }
@@ -1272,12 +1661,13 @@
   // ------------------------------------------------------------------ backup
   // Backup file: user overrides only — never the GitHub token, gist id or any config.js secret.
   function exportJSON() {
-    var s = { tmdbKey: settingsObj.tmdbKey || '', omdbKey: settingsObj.omdbKey || '', region: settingsObj.region || 'US' };
+    var s = { tmdbKey: settingsObj.tmdbKey || '', omdbKey: settingsObj.omdbKey || '', region: settingsObj.region || 'US', myServices: settingsObj.myServices || [] };
     return JSON.stringify({ app: 'reel', version: 1, exportedAt: new Date().toISOString(), settings: s, items: items }, null, 1);
   }
-  function importJSON(text) {
+  // -> {map: {id: raw item}, count, settings, exportedAt}; throws a readable message for anything that isn't a library
+  function parseBackup(text) {
     var data;
-    try { data = typeof text === 'string' ? JSON.parse(text) : text; } catch (e) { throw new Error('That file is not valid JSON'); }
+    try { data = typeof text === 'string' ? JSON.parse(text.replace(/^\uFEFF/, '')) : text; } catch (e) { throw new Error('That file is not valid JSON'); }
     if (!data || typeof data !== 'object') throw new Error('Not a Reel backup');
     var src = Array.isArray(data) ? data : (data.items && typeof data.items === 'object') ? data.items : data;
     var arr = Array.isArray(src) ? src : Object.keys(src).map(function (k) {
@@ -1287,31 +1677,89 @@
     arr.forEach(function (x) {
       if (!x || typeof x !== 'object' || !(x.title || (x.q && x.q.title) || x.tmdbId)) return;
       var type = x.type === 'tv' ? 'tv' : 'movie';
-      var id = x.id || (x.tmdbId ? type + '-' + x.tmdbId : 'imp-' + strHash(type + ':' + (x.title || '') + ':' + (x.year || '')));
+      var id = String(x.id || (x.tmdbId ? type + '-' + x.tmdbId : 'imp-' + strHash(type + ':' + (x.title || '') + ':' + (x.year || ''))));
+      if (id === '__proto__') return;
       map[id] = Object.assign({}, x, { id: id });
       count++;
     });
     if (!count) throw new Error('No titles found in that file');
-    var t = now();
-    Object.keys(map).forEach(function (id) {
-      var R = map[id], L = items[id];
-      if (!L) { items[id] = sanitize(Object.assign({ updatedAt: t }, R)); return; }
-      var next = mergeItem(L, R, true);
-      var userDiff = USER_FIELDS.some(function (f) { return stable(L[f]) !== stable(next[f]); });
-      if (userDiff) next.updatedAt = Math.max(t, (L.updatedAt || 0) + 1); // explicit import: make it win on other devices too
-      items[id] = next;
+    return { map: map, count: count, settings: data.settings && typeof data.settings === 'object' ? data.settings : {}, exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : '' };
+  }
+  // What a restore would do: {total, missing (not here), removed (you deleted them since), changed (different here), exportedAt}
+  function previewBackup(text) {
+    var b = parseBackup(text), p = { total: 0, missing: 0, removed: 0, changed: 0, exportedAt: b.exportedAt };
+    Object.keys(b.map).forEach(function (id) {
+      var R = sanitize(Object.assign({}, b.map[id])), L = get(id) || findByTmdb(R.type, R.tmdbId);
+      if (R.deleted) return;
+      p.total++;
+      if (!L) p.missing++;
+      else if (L.deleted) p.removed++;
+      else if (['status', 'rating', 'notes', 'watchedOn', 'rewatches', 'progress', 'favorite'].some(function (f) { return stable(L[f]) !== stable(R[f]); })) p.changed++;
     });
-    var s = data.settings || {};
-    var sp = {};
-    if (s.tmdbKey && !settingsObj.tmdbKey) sp.tmdbKey = s.tmdbKey;
-    if (s.omdbKey && !settingsObj.omdbKey) sp.omdbKey = s.omdbKey;
+    return p;
+  }
+  // mode 'merge' (default): add what's missing, newer edits win. mode 'replace': titles in the backup go back to how they were in it.
+  function importJSON(text, mode) {
+    var b = parseBackup(text), map = b.map, t = now(), replace = mode === 'replace';
+    Object.keys(map).forEach(function (id) {
+      var R = map[id], L = get(id);
+      if (replace) {
+        R = sanitize(Object.assign({}, R));
+        if (R.deleted) return;
+        var twin = !L || L.deleted ? findByTmdb(R.type, R.tmdbId) : null;
+        L = twin || L;
+        var next = L ? Object.assign({}, L) : R;
+        USER_FIELDS.forEach(function (f) { next[f] = clone(R[f]); });
+        if (L && R.metaAt >= L.metaAt && R.tmdbId) META_FIELDS.forEach(function (f) { next[f] = clone(R[f]); });
+        next.deleted = false; next.uAt = {}; next.rwAt = {};
+        next.updatedAt = Math.max(t, ((L && L.updatedAt) || 0) + 1);
+        // dates that are here but not in the backup must not come back from another device
+        ((L && L.rewatches) || []).forEach(function (d) { if (next.rewatches.indexOf(d) < 0) next.rwAt[d] = -next.updatedAt; });
+        next.rewatches.forEach(function (d) { next.rwAt[d] = next.updatedAt; });
+        GROUP_KEYS.forEach(function (g) { next.uAt[g] = next.updatedAt; });
+        items[next.id] = sanitize(next);
+        return;
+      }
+      if (!L) { items[id] = sanitize(Object.assign({ updatedAt: t }, R)); return; }
+      var m = mergeItem(L, R, true);
+      var touched = GROUP_KEYS.filter(function (g) { return GROUPS[g].some(function (f) { return stable(L[f]) !== stable(m[f]); }); });
+      if (touched.length) { // explicit import: make it win on other devices too
+        m.updatedAt = Math.max(t, (L.updatedAt || 0) + 1);
+        m.uAt = clocks(m.uAt ? Object.assign({}, m, { updatedAt: 0 }) : L);
+        touched.forEach(function (g) { m.uAt[g] = m.updatedAt; });
+      }
+      items[id] = m;
+    });
+    foldDuplicates();
+    var s = b.settings, sp = {};
+    if (s.tmdbKey && !settingsObj.tmdbKey) sp.tmdbKey = String(s.tmdbKey);
+    if (s.omdbKey && !settingsObj.omdbKey) sp.omdbKey = String(s.omdbKey);
+    if (/^[A-Z]{2}$/.test(s.region || '') && !settingsObj.keysAt) sp.region = s.region;
+    if (Array.isArray(s.myServices) && s.myServices.length && !settingsObj.myServices.length) sp.myServices = s.myServices;
     lsSet('reel.seeded', '1');
     saveNow();
     if (Object.keys(sp).length) setSettings(sp);
     emit('change', { batch: true, importJSON: true });
     scheduleSync();
     if (hasTmdb()) setTimeout(function () { runImport(); }, 0);
-    return count;
+    return b.count;
+  }
+  // For the Undo after a restore.
+  function libraryCopy() { return clone(items); }
+  function putLibrary(copy) {
+    var t = now();
+    Object.keys(items).concat(Object.keys(copy)).forEach(function (id) {
+      var was = has(copy, id) ? copy[id] : null, cur = get(id);
+      if (was && cur && stable(was) === stable(cur)) return;
+      var o = Object.assign({}, was || cur);
+      o.updatedAt = Math.max(t, ((cur && cur.updatedAt) || 0) + 1);
+      if (!was) o.deleted = true;
+      o.uAt = {}; GROUP_KEYS.forEach(function (g) { o.uAt[g] = o.updatedAt; });
+      o.rwAt = {}; ((cur && cur.rewatches) || []).forEach(function (d) { if ((o.rewatches || []).indexOf(d) < 0) o.rwAt[d] = -o.updatedAt; });
+      (o.rewatches || []).forEach(function (d) { o.rwAt[d] = o.updatedAt; });
+      items[id] = sanitize(o);
+    });
+    saveNow(); emit('change', { batch: true }); scheduleSync();
   }
 
   // ------------------------------------------------------------------ lifecycle
@@ -1343,6 +1791,7 @@
     } else startImport();
   }
   setTimeout(boot, 0);
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {}); } catch (e) { /* ignore */ }
   setTimeout(checkAlerts, 50);
   setInterval(function () { try { if (document.visibilityState === 'visible') refreshAlerts(); } catch (e) { /* ignore */ } }, 3600e3);
   // Periodic pull while the app is open and visible (heals any write another device raced over).
@@ -1351,28 +1800,37 @@
   }, 60e3);
   try {
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible') { if (syncProvider()) sync(); refreshAlerts(); }
-      else saveNow();
+      if (document.visibilityState === 'visible') { if (syncProvider()) sync(); if (importState_.error) runImport(); else refreshAlerts(); checkAlerts(); }
+      else { saveNow(); if (syncTimer) sync(); } // leaving the app: send what's waiting now, there may be no "later"
     });
     window.addEventListener('pagehide', saveNow);
-    window.addEventListener('online', function () { if (syncProvider()) sync(); });
+    window.addEventListener('online', function () { if (syncProvider()) sync(); if (importState_.error) runImport(); else refreshAlerts(); });
     window.addEventListener('storage', function (e) { // another tab changed the library
       if (e.key === 'reel.items' && e.newValue) {
         try { var m = JSON.parse(e.newValue); if (mergeMap(m, false)) emitChangeSoon(); } catch (x) { /* ignore */ }
       }
+      if (e.key === 'reel.settings' && e.newValue) {
+        try {
+          var s = JSON.parse(e.newValue), was = stable(settingsObj);
+          settingsObj = Object.assign({}, DEFAULT_SETTINGS, s); settingsObj.myServices = normServices(settingsObj.myServices);
+          if (stable(settingsObj) !== was) emit('change', { batch: true });
+        } catch (x2) { /* ignore */ }
+      }
+      if (e.key === 'reel.dismissed') { dismissed = null; checkAlerts(); }
     });
   } catch (e) { /* non-browser */ }
 
   window.Data = {
     items: list, get: get, all: all,
-    patch: patch, remove: remove, undelete: undelete,
-    findByTmdb: findByTmdb, add: add, rematch: rematch,
+    patch: patch, remove: remove, undelete: undelete, snapshot: snapshot, restore: restore, startOver: startOver,
+    findByTmdb: findByTmdb, findRemoved: findRemoved, add: add, rematch: rematch, tv: tv, watchedEps: watchedEps, epsUpTo: epsUpTo,
     on: on,
     settings: settings, setSettings: setSettings, hasTmdb: hasTmdb, configInfo: configInfo,
     img: img, search: search, trending: trending, details: details, scores: scores,
     runImport: runImport, importState: importState,
     ghConnect: ghConnect, ghDisconnect: ghDisconnect, sync: sync, syncState: syncState,
-    exportJSON: exportJSON, importJSON: importJSON,
+    exportJSON: exportJSON, importJSON: importJSON, previewBackup: previewBackup, libraryCopy: libraryCopy, putLibrary: putLibrary,
+    storageProblem: function () { return storageProblem_; }, setupLinkProblem: function () { return linkProblem; }, connectToken: connectToken,
     alerts: alerts, dismissAlert: dismissAlert, refreshAlerts: refreshAlerts, providerList: providerList, providerName: providerName, person: person,
     today: today, genreNames: genreNames, _titleKey: titleKey, setDeviceSyncToken: setDeviceSyncToken,
   };

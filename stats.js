@@ -27,12 +27,13 @@
     if (window.UI && UI.stars) return UI.stars(r);
     var full = Math.floor(r); return '★'.repeat(full) + (r % 1 ? '½' : '');
   }
-  function rateLabel(r) { return (Math.round(r * 10) / 10).toFixed(r % 1 ? 1 : 0); }
+  function rateLabel(r) { return String(Math.round(r * 10) / 10); }
   function poster(item, size) {
     if (window.UI && UI.posterHTML) return UI.posterHTML(item, size || 'w185');
     return '<div class="poster"><div class="ph">' + esc(item.title) + '</div></div>';
   }
-  function hours(min) { return min / 60; }
+  // hours as shown: whole above 100, one decimal below, so the total always equals the parts on screen
+  function hours(min) { var h = min / 60; return h >= 100 ? Math.round(h) : Math.round(h * 10) / 10; }
   function fmtHours(h) { return h >= 100 ? fmtInt(h) : (Math.round(h * 10) / 10).toLocaleString('en-US'); }
   function weekday(d) { var p = d.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).getDay(); }
   function list(arr) {
@@ -50,78 +51,91 @@
     var out = [];
     if (isDate(it.watchedOn)) out.push(it.watchedOn);
     (Array.isArray(it.rewatches) ? it.rewatches : []).forEach(function (d) { if (isDate(d)) out.push(d); });
-    return out;
+    return out.filter(function (d, i) { return out.indexOf(d) === i; });
   }
 
-  /* Episodes seen for a TV item; returns {eps, seasons}. */
-  function tvSeen(it) {
-    var se = Array.isArray(it.seasonEps) ? it.seasonEps.map(num) : [];
-    if (it.status === 'watching') {
-      var p = it.progress;
-      if (!p || !num(p.s)) return { eps: 0, seasons: 0 };
-      var s = num(p.s), e = num(p.e), eps = 0;
-      for (var i = 0; i < s - 1; i++) eps += se[i] || 0;
-      eps += e;
-      // complete seasons = seasons before current, plus current if finished
-      var done = s - 1 + (se[s - 1] && e >= se[s - 1] ? 1 : 0);
-      return { eps: eps, seasons: done, partial: true };
-    }
-    var total = num(it.episodes) || se.reduce(function (a, b) { return a + b; }, 0);
-    return { eps: total, seasons: num(it.seasons) || se.filter(Boolean).length };
+  /* What was seen of a show, by year: {'2026': {eps, seasons}, '?': …} ('?' = no date known).
+     The episode log says when; what it doesn't cover belongs to the year the show was finished (or started). */
+  function tvByYear(it) {
+    var out = Object.create(null), log = it.epLog || {}, runs = Object.create(null), sum = 0;
+    function at(y) { return out[y] || (out[y] = { eps: 0, seasons: 0 }); }
+    function year(d) { return isDate(d) ? d.slice(0, 4) : '?'; }
+    Object.keys(log).forEach(function (k) { var y = k.slice(0, 4), n = num(log[k]); if (n) { runs[y] = (runs[y] || 0) + n; sum += n; } });
+    var info = Data.tv(it), full = Data.watchedEps(it), cur = it.status === 'watched' ? full : it.status === 'watching' ? num(info.done) : 0;
+    if (cur > sum) { var h = year(it.watchedOn || (it.status === 'watching' ? it.startedOn : '')); runs[h] = (runs[h] || 0) + cur - sum; }
+    // seasons finished along the way
+    var ends = [], n = 0, se = (it.seasonEps || []).map(num);
+    se.forEach(function (c) { n += c; if (c) ends.push(n); });
+    var upTo = 0;
+    Object.keys(runs).sort(function (a, b) { return a === '?' ? -1 : b === '?' ? 1 : a < b ? -1 : 1; }).forEach(function (y) {
+      var from = upTo, o = at(y);
+      upTo += runs[y];
+      o.eps += runs[y];
+      o.seasons += ends.length ? ends.filter(function (e) { return e > from && e <= upTo; }).length : it.status === 'watched' ? num(it.seasons) : 0;
+    });
+    var all = ends.length ? ends.filter(function (e) { return e <= full; }).length : num(it.seasons);
+    watchDates(it).forEach(function (d) { if (d !== it.watchedOn && full) { var o = at(year(d)); o.eps += full; o.seasons += all; } });
+    return out;
+  }
+  function tvSeen(it, per) {
+    var by = tvByYear(it), t = { eps: 0, seasons: 0 };
+    Object.keys(by).forEach(function (y) { if (per === 'all' || y === per) { t.eps += by[y].eps; t.seasons += by[y].seasons; } });
+    return t;
+  }
+
+  /* The one entry with the highest value, or null when there is none or a tie. */
+  function clear(arr, val) {
+    var s = arr.slice().sort(function (a, b) { return val(b) - val(a); });
+    return s.length && val(s[0]) && (s.length < 2 || val(s[1]) < val(s[0])) ? s[0] : null;
   }
 
   /* ---------- computation ---------- */
   function compute(all, per) {
-    var watched = all.filter(function (i) { return i.status === 'watched'; });
-    var years = {};
+    // finished at least once: marked watched, or being watched again
+    var seen = all.filter(function (i) { return i.status === 'watched' || (i.status === 'watching' && watchDates(i).length); });
+    var years = Object.create(null);
     var undated = 0;
-    watched.forEach(function (i) {
+    seen.forEach(function (i) {
       var ds = watchDates(i);
       if (!ds.length) undated++;
       ds.forEach(function (d) { years[d.slice(0, 4)] = 1; });
     });
-    all.forEach(function (i) { if (i.status === 'watching') watchDates(i).forEach(function (d) { years[d.slice(0, 4)] = 1; }); });
+    var shows = all.filter(function (i) { return i.type === 'tv' && i.status !== 'watchlist'; });
+    shows.forEach(function (i) { Object.keys(tvByYear(i)).forEach(function (y) { if (y !== '?') years[y] = 1; }); });
     var yearList = Object.keys(years).sort().reverse();
     if (per !== 'all' && !years[per]) per = 'all';
 
-    // entries: {item, n (watch count in period), dates[]}
+    // entries: {item, n (watch count in period), dates[], again (watches that weren't the first ever)}
     var entries = [];
-    watched.forEach(function (i) {
-      var ds = watchDates(i);
-      if (per === 'all') entries.push({ item: i, n: Math.max(1, ds.length), dates: ds });
-      else {
-        var inYr = ds.filter(function (d) { return d.slice(0, 4) === per; });
-        if (inYr.length) entries.push({ item: i, n: inYr.length, dates: inYr });
-      }
+    seen.forEach(function (i) {
+      var ds = watchDates(i), first = ds.slice().sort()[0];
+      var inP = per === 'all' ? ds : ds.filter(function (d) { return d.slice(0, 4) === per; });
+      if (per === 'all' || inP.length) entries.push({ item: i, n: Math.max(1, inP.length), dates: inP, again: inP.filter(function (d) { return d !== first; }).length });
     });
-    // in-progress TV counts toward hours (all time, or the year it was started)
-    var watchingTv = all.filter(function (i) {
-      return i.status === 'watching' && i.type === 'tv' && (per === 'all' || (i.startedOn || '').slice(0, 4) === per);
-    });
+    // shows with episodes in this period that weren't finished in it: their hours count, the title doesn't
+    var partial = shows.filter(function (i) { return !entries.some(function (e) { return e.item === i; }) && tvSeen(i, per).eps; });
 
-    var S = { per: per, years: yearList, undated: undated, entries: entries };
+    var S = { per: per, years: yearList, undated: undated, entries: entries, partial: partial };
     S.movies = entries.filter(function (e) { return e.item.type === 'movie'; });
     S.shows = entries.filter(function (e) { return e.item.type === 'tv'; });
     S.views = entries.reduce(function (a, e) { return a + e.n; }, 0);
-    S.rewatchCount = S.views - entries.length;
+    S.rewatchCount = entries.reduce(function (a, e) { return a + e.again; }, 0);
 
     // movie hours
-    var mMin = 0, mMissing = 0;
-    S.movies.forEach(function (e) { var r = num(e.item.runtime); if (r) mMin += r * e.n; else mMissing++; });
-    S.movieHours = hours(mMin); S.movieMissing = mMissing;
+    // 'loading' = details not fetched yet; 'unknown' = the database has no runtime for it
+    var mMin = 0, mMissing = 0, mUnknown = 0;
+    S.movies.forEach(function (e) { var r = num(e.item.runtime); if (r) mMin += r * e.n; else if (e.item.detailsAt) mUnknown++; else mMissing++; });
+    S.movieHours = hours(mMin); S.movieMissing = mMissing; S.movieUnknown = mUnknown;
 
     // tv seasons / episodes / hours
-    var tvMin = 0, tvMissing = 0, seasons = 0, eps = 0;
-    S.shows.map(function (e) { return { it: e.item, n: e.n }; })
-      .concat(watchingTv.map(function (i) { return { it: i, n: 1 }; }))
-      .forEach(function (o) {
-        var seen = tvSeen(o.it);
-        seasons += seen.seasons * o.n; eps += seen.eps * o.n;
-        var rt = num(o.it.epRuntime);
-        if (seen.eps && rt) tvMin += seen.eps * rt * o.n;
-        else if (o.it.status === 'watched') tvMissing++;
-      });
-    S.tvHours = hours(tvMin); S.tvMissing = tvMissing; S.seasons = seasons; S.eps = eps;
+    var tvMin = 0, tvMissing = 0, tvUnknown = 0, seasons = 0, eps = 0;
+    S.shows.map(function (e) { return e.item; }).concat(partial).forEach(function (it) {
+      var o = tvSeen(it, per), rt = num(it.epRuntime);
+      seasons += o.seasons; eps += o.eps;
+      if (o.eps && rt) tvMin += o.eps * rt;
+      else if (it.detailsAt) tvUnknown++; else tvMissing++;
+    });
+    S.tvHours = hours(tvMin); S.tvMissing = tvMissing; S.tvUnknown = tvUnknown; S.seasons = seasons; S.eps = eps;
     S.totalHours = S.movieHours + S.tvHours;
 
     // ratings
@@ -151,14 +165,15 @@
       S.timeline = MONTHS.map(function (m, i) { return { label: m, key: i, m: 0, t: 0 }; });
       dated.forEach(function (x) { var b = S.timeline[+x.d.slice(5, 7) - 1]; if (b) { if (x.item.type === 'tv') b.t++; else b.m++; } });
     }
-    S.busiest = S.timeline.reduce(function (best, b) { return (b.m + b.t) > (best ? best.m + best.t : 0) ? b : best; }, null);
+    // null when two are level
+    S.busiest = clear(S.timeline, function (b) { return b.m + b.t; });
 
     // weekday
     S.dow = DAYS.map(function (d) { return { label: d, n: 0 }; });
     dated.forEach(function (x) { S.dow[weekday(x.d)].n++; });
 
     // genres
-    var g = {};
+    var g = Object.create(null);
     entries.forEach(function (e) {
       (Array.isArray(e.item.genres) ? e.item.genres : []).forEach(function (name) {
         if (!name) return;
@@ -169,14 +184,14 @@
     });
     S.genres = Object.keys(g).map(function (k) { return g[k]; })
       .sort(function (a, b) { return (b.m + b.t) - (a.m + a.t) || a.name.localeCompare(b.name); });
-    S.noGenre = entries.filter(function (e) { return !(e.item.genres || []).length; }).length;
-    var loved = S.genres.filter(function (x) { return x.rn >= 3; }).sort(function (a, b) { return b.rs / b.rn - a.rs / a.rn; });
-    S.lovedGenre = loved[0] || null;
+    S.noGenre = entries.filter(function (e) { return !(e.item.genres || []).length && !e.item.detailsAt; }).length;
+    S.topGenre = clear(S.genres, function (x) { return x.m + x.t; });
+    S.lovedGenre = clear(S.genres.filter(function (x) { return x.rn >= 3; }), function (x) { return x.rs / x.rn; });
 
     // decades
     var dec = {};
     entries.forEach(function (e) { var y = num(e.item.year); if (y) { var k = Math.floor(y / 10) * 10; dec[k] = (dec[k] || 0) + 1; } });
-    S.decades = Object.keys(dec).sort().map(function (k) { return { label: k + 's', n: dec[k] }; });
+    S.decades = Object.keys(dec).sort().map(function (k) { return { label: k < 1930 ? k + 's' : '’' + k.slice(2) + 's', n: dec[k] }; });
 
     // lists
     function byDateDesc(a, b) { return (b.item.watchedOn || '').localeCompare(a.item.watchedOn || ''); }
@@ -189,15 +204,14 @@
     var withYr = entries.filter(function (e) { return num(e.item.year); });
     S.oldest = withYr.slice().sort(function (a, b) { return a.item.year - b.item.year; })[0] || null;
     S.newest = withYr.slice().sort(function (a, b) { return b.item.year - a.item.year; })[0] || null;
-    S.biggestShow = S.shows.filter(function (e) { return tvSeen(e.item).eps; })
-      .sort(function (a, b) { return tvSeen(b.item).eps - tvSeen(a.item).eps; })[0] || null;
+    S.biggestShow = S.shows.map(function (e) { return e.item; }).concat(partial).map(function (i) { return { item: i, eps: tvSeen(i, per).eps }; })
+      .filter(function (e) { return e.eps; }).sort(function (a, b) { return b.eps - a.eps; })[0] || null;
     S.mostRewatched = entries.filter(function (e) { return e.n > 1; }).sort(function (a, b) { return b.n - a.n; })[0] || null;
 
     // library counts (all time)
-    S.lib = { watchlist: 0, watching: 0, watched: watched.length };
-    all.forEach(function (i) { if (i.status === 'watchlist') S.lib.watchlist++; else if (i.status === 'watching') S.lib.watching++; });
-    S.watchingNow = all.filter(function (i) { return i.status === 'watching'; });
-    S.allRatedCount = watched.filter(function (i) { return num(i.rating); }).length;
+    S.lib = { watchlist: 0, watching: 0, watched: 0 };
+    all.forEach(function (i) { if (!i.stopped || i.status !== 'watching') S.lib[i.status]++; });
+    S.watchingNow = all.filter(function (i) { return i.status === 'watching' && !i.stopped; });
     return S;
   }
 
@@ -222,17 +236,17 @@
     if (S.movies.length) mix.push(plural(S.movies.length, 'movie'));
     if (S.shows.length) mix.push(plural(S.shows.length, 'show'));
     var s1 = lead + b(plural(S.entries.length, 'title'));
-    if (mix.length === 2) s1 += ' — ' + mix[0] + ' and ' + mix[1];
-    if (S.totalHours >= 1) s1 += ', about ' + b(fmtHours(S.totalHours) + ' hours') + ' of screen time';
+    if (mix.length === 2) s1 += ' (' + mix[0] + ' and ' + mix[1] + ')';
+    if (S.totalHours >= 1) s1 += ', about ' + b(fmtHours(S.totalHours) + (S.totalHours === 1 ? ' hour' : ' hours')) + ' of screen time' + (S.partial.length ? ' including ' + plural(S.partial.length, 'show') + (isAll ? ' in progress' : ' you didn’t finish that year') : '');
     parts.push(s1 + '.');
     if (S.totalHours >= 48) parts.push('That’s ' + b((Math.round(S.totalHours / 24 * 10) / 10) + ' days') + ' straight.');
-    if (S.busiest && (S.busiest.m + S.busiest.t) > 1) {
+    if (S.busiest && (S.busiest.m + S.busiest.t) > 1 && S.timeline.length > 1) {
       parts.push(isAll
         ? 'Your biggest year was ' + b(esc(S.busiest.label)) + ' with ' + plural(S.busiest.m + S.busiest.t, 'watch', 'watches') + '.'
-        : 'Your busiest month was ' + b(MONTHS_LONG[S.busiest.key]) + ' (' + plural(S.busiest.m + S.busiest.t, 'title') + ').');
+        : 'Your busiest month was ' + b(MONTHS_LONG[S.busiest.key]) + ' (' + plural(S.busiest.m + S.busiest.t, 'watch', 'watches') + ').');
     }
-    if (S.genres.length) {
-      var g = S.genres[0];
+    if (S.topGenre && S.topGenre.m + S.topGenre.t > 1) {
+      var g = S.topGenre;
       var s3 = 'You watched ' + b(esc(g.name)) + ' most';
       if (S.lovedGenre && S.lovedGenre.name !== g.name) s3 += ', but rated ' + b(esc(S.lovedGenre.name)) + ' highest (' + rateLabel(S.lovedGenre.rs / S.lovedGenre.rn) + '★ avg)';
       parts.push(s3 + '.');
@@ -241,9 +255,9 @@
       var best = S.top.filter(function (e) { return e.item.rating === S.top[0].item.rating; }).slice(0, 3);
       parts.push('Top rated: ' + list(best.map(function (e) { return b(esc(e.item.title)); })) + ' at ' + rateLabel(S.top[0].item.rating) + '★.');
     }
-    if (S.avg != null && S.rated.length >= 3) parts.push('You gave an average of ' + b(rateLabel(Math.round(S.avg * 10) / 10) + '★') + ' across ' + plural(S.rated.length, 'rating') + '.');
-    var topDow = S.dow.slice().sort(function (a, c) { return c.n - a.n; })[0];
-    if (S.dated.length >= 8 && topDow.n) parts.push(b(DAYS_LONG[S.dow.indexOf(topDow)]) + ' are your go-to watch night.');
+    if (S.avg != null && S.rated.length >= 3) parts.push('You gave an average of ' + b(rateLabel(S.avg) + '★') + ' across ' + plural(S.rated.length, 'rating') + '.');
+    var topDow = clear(S.dow, function (d) { return d.n; });
+    if (S.dated.length >= 8 && topDow) parts.push(b(DAYS_LONG[S.dow.indexOf(topDow)]) + ' are your go-to watch day.');
     return parts.join(' ');
   }
 
@@ -269,14 +283,16 @@
     var dash = '—';
     var mh = S.movieHours >= 0.05 ? fmtHours(S.movieHours) : dash;
     var th = S.tvHours >= 0.05 ? fmtHours(S.tvHours) : dash;
-    var avg = S.avg != null ? rateLabel(Math.round(S.avg * 10) / 10) + '<i class="st-star">★</i>' : dash;
+    var avg = S.avg != null ? rateLabel(S.avg) + '<i class="st-star">★</i>' : dash;
+    var mp = S.entries.length ? Math.round(S.movies.length / S.entries.length * 100) : 0;
+    function miss(load, unknown, what) { return load ? plural(load, what) + ' still loading' : unknown ? plural(unknown, what) + ' with unknown length' : ''; }
     var html = '<div class="kpis st-kpis">' +
       kpi(fmtInt(S.entries.length), 'Titles watched', S.rewatchCount ? '+' + plural(S.rewatchCount, 'rewatch', 'rewatches') : '', 'st-hl') +
-      kpi(fmtInt(S.movies.length), 'Movies', '<span class="st-dot m"></span>' + (S.movies.length ? Math.round(S.movies.length / S.entries.length * 100) + '% of titles' : '')) +
-      kpi(fmtInt(S.shows.length), 'TV shows', '<span class="st-dot t"></span>' + (S.shows.length ? Math.round(S.shows.length / S.entries.length * 100) + '% of titles' : '')) +
-      kpi(mh, 'Hours of movies', S.movieMissing ? plural(S.movieMissing, 'runtime') + ' still loading' : '') +
-      kpi(S.seasons ? fmtInt(S.seasons) : dash, 'Seasons of TV', S.eps ? fmtInt(S.eps) + ' episodes' : '') +
-      kpi(th, 'Hours of TV', S.tvMissing ? plural(S.tvMissing, 'show') + ' still loading' : (S.tvHours ? 'estimated' : '')) +
+      kpi(fmtInt(S.movies.length), 'Movies', '<span class="st-dot m"></span>' + (S.movies.length ? mp + '% of titles' : '')) +
+      kpi(fmtInt(S.shows.length), 'TV shows', '<span class="st-dot t"></span>' + (S.shows.length ? (100 - mp) + '% of titles' : '')) +
+      kpi(mh, 'Hours of movies', miss(S.movieMissing, S.movieUnknown, 'movie')) +
+      kpi(S.seasons ? fmtInt(S.seasons) : dash, 'Seasons of TV', S.eps ? plural(S.eps, 'episode') : '') +
+      kpi(th, 'Hours of TV', miss(S.tvMissing, S.tvUnknown, 'show') || (S.tvHours ? 'estimated' : '')) +
       kpi(avg, 'Average rating', S.rated.length ? plural(S.rated.length, 'title') + ' rated' : 'nothing rated yet') +
       kpi(S.totalHours >= 0.05 ? fmtHours(S.totalHours) : dash, 'Total hours', S.totalHours >= 24 ? (Math.round(S.totalHours / 24 * 10) / 10) + ' days' : '') +
       '</div>';
@@ -298,19 +314,21 @@
     return '<div class="st-legend"><span><i class="st-dot m"></i>Movies</span><span><i class="st-dot t"></i>TV</span></div>';
   }
 
+  // bar height: the column minus its number and label
+  function h(ratio) { return ratio ? 'calc((100% - 35px) * ' + ratio.toFixed(4) + ')' : '0'; }
   function timelineChart(S) {
     var max = Math.max.apply(null, S.timeline.map(function (b) { return b.m + b.t; }).concat([1]));
     var title = S.per === 'all' ? 'Watched per year' : 'Watched per month';
     if (!S.timeline.length || !S.dated.length) return box(title, '<p class="st-empty-note">Add watch dates to see when you watch.</p>', 'st-wide');
     var bars = S.timeline.map(function (b) {
       var tot = b.m + b.t;
-      var tip = esc(b.label) + ': ' + plural(tot, 'title') + (tot ? ' (' + b.m + ' movies, ' + b.t + ' TV)' : '');
-      return '<div class="st-col' + (S.busiest === b && tot ? ' st-max' : '') + '" title="' + tip + '">' +
+      var tip = esc(b.label) + ': ' + plural(tot, 'watch', 'watches') + (tot ? ' (' + plural(b.m, 'movie') + ', ' + b.t + ' TV)' : '');
+      return '<div class="st-col' + (tot === max && tot ? ' st-max' : '') + '" title="' + tip + '">' +
         '<em>' + (tot || '') + '</em>' +
-        '<div class="st-stack" style="height:' + (tot / max * 100).toFixed(1) + '%">' +
+        '<div class="st-stack" style="height:' + h(tot / max) + '">' +
           (b.t ? '<i class="t" style="flex:' + b.t + '"></i>' : '') +
           (b.m ? '<i class="m" style="flex:' + b.m + '"></i>' : '') +
-        '</div><span>' + esc(b.label) + '</span></div>';
+        '</div><span>' + esc(S.per === 'all' && S.timeline.length > 9 ? '’' + b.label.slice(2) : b.label) + '</span></div>';
     }).join('');
     return box(title, legend() + '<div class="st-cols' + (S.timeline.length > 8 ? ' dense' : '') + '">' + bars + '</div>', 'st-wide');
   }
@@ -320,10 +338,10 @@
     var max = Math.max.apply(null, S.dist.map(function (d) { return d.n; }).concat([1]));
     var bars = S.dist.map(function (d) {
       return '<div class="st-col" title="' + rateLabel(d.r) + ' stars: ' + plural(d.n, 'title') + '"><em>' + (d.n || '') + '</em>' +
-        '<div class="st-stack" style="height:' + (d.n / max * 100).toFixed(1) + '%"><i class="r" style="flex:1"></i></div>' +
+        '<div class="st-stack" style="height:' + h(d.n / max) + '"><i class="r" style="flex:1"></i></div>' +
         '<span>' + (d.r < 1 ? '½' : Math.floor(d.r) + (d.r % 1 ? '½' : '')) + '</span></div>';
     }).join('');
-    return box('Your ratings', '<div class="st-cols st-rate">' + bars + '</div><div class="st-axis-note"><span>½★</span><span>avg ' + (S.avg != null ? rateLabel(Math.round(S.avg * 10) / 10) : '—') + '★</span><span>5★</span></div>');
+    return box('Your ratings', '<div class="st-cols st-rate">' + bars + '</div><div class="st-axis-note"><span>½★</span><span>avg ' + (S.avg != null ? rateLabel(S.avg) : '—') + '★</span><span>5★</span></div>');
   }
 
   function genreChart(S) {
@@ -334,7 +352,7 @@
     var max = Math.max.apply(null, top.map(function (g) { return g.m + g.t; }).concat([1]));
     var rows = top.map(function (g) {
       var tot = g.m + g.t;
-      return '<div class="st-hrow" title="' + esc(g.name) + ': ' + g.m + ' movies, ' + g.t + ' TV">' +
+      return '<div class="st-hrow" title="' + esc(g.name) + ': ' + plural(g.m, 'movie') + ', ' + g.t + ' TV">' +
         '<span class="st-hname">' + esc(g.name) + '</span>' +
         '<span class="st-htrack"><span class="st-hfill" style="width:' + (tot / max * 100).toFixed(1) + '%">' +
           (g.m ? '<i class="m" style="flex:' + g.m + '"></i>' : '') + (g.t ? '<i class="t" style="flex:' + g.t + '"></i>' : '') +
@@ -350,12 +368,12 @@
     var html = '<div class="st-split-label"><span><i class="st-dot m"></i>Movies <b>' + m + '</b></span><span>TV <b>' + t + '</b><i class="st-dot t"></i></span></div>' +
       '<div class="st-split" title="' + m + ' movies, ' + t + ' TV shows">' +
         (m ? '<i class="m" style="flex:' + m + '"></i>' : '') + (t ? '<i class="t" style="flex:' + t + '"></i>' : '') + '</div>' +
-      '<div class="st-split-cap">by title · ' + Math.round(m / tot * 100) + '% / ' + Math.round(t / tot * 100) + '%</div>';
-    if (ht >= 1) {
+      '<div class="st-split-cap">by title · ' + Math.round(m / tot * 100) + '% / ' + (100 - Math.round(m / tot * 100)) + '%</div>';
+    if (ht > 0) {
       html += '<div class="st-split st-split-h" title="' + fmtHours(mh) + ' h movies, ' + fmtHours(th) + ' h TV">' +
         (mh ? '<i class="m" style="flex:' + mh.toFixed(2) + '"></i>' : '') + (th ? '<i class="t" style="flex:' + th.toFixed(2) + '"></i>' : '') + '</div>' +
         '<div class="st-split-cap">by hours · ' + fmtHours(mh) + ' h / ' + fmtHours(th) + ' h</div>';
-    } else {
+    } else if (S.movieMissing || S.tvMissing) {
       html += '<p class="st-foot">Hours fill in as details load.</p>';
     }
     return box('Movies vs TV', html, 'st-third');
@@ -368,7 +386,7 @@
     var max = Math.max.apply(null, data.map(function (d) { return d.n; }).concat([1]));
     return box(title, '<div class="st-cols st-small">' + data.map(function (d) {
       return '<div class="st-col' + (hlMax && d.n === max ? ' st-max' : '') + '" title="' + esc(d.label) + ': ' + plural(d.n, 'title') + '"><em>' + (d.n || '') + '</em>' +
-        '<div class="st-stack" style="height:' + (d.n / max * 100).toFixed(1) + '%"><i class="r" style="flex:1"></i></div><span>' + esc(d.label) + '</span></div>';
+        '<div class="st-stack" style="height:' + h(d.n / max) + '"><i class="r" style="flex:1"></i></div><span>' + esc(d.label) + '</span></div>';
     }).join('') + '</div>', cls);
   }
 
@@ -389,12 +407,12 @@
   function records(S) {
     var recs = [];
     function rec(label, e, value) { if (e) recs.push({ label: label, item: e.item, value: value }); }
-    rec('Longest movie', S.longest, S.longest && (Math.floor(S.longest.item.runtime / 60) + 'h ' + (S.longest.item.runtime % 60) + 'm'));
+    rec('Longest movie', S.longest, S.longest && UI.fmtRuntime(S.longest.item.runtime));
     if (S.shortest && S.longest && S.shortest.item.id !== S.longest.item.id)
-      rec('Shortest movie', S.shortest, Math.floor(S.shortest.item.runtime / 60) + 'h ' + (S.shortest.item.runtime % 60) + 'm');
+      rec('Shortest movie', S.shortest, UI.fmtRuntime(S.shortest.item.runtime));
     rec('Oldest release', S.oldest, S.oldest && String(S.oldest.item.year));
     if (S.newest && S.oldest && S.newest.item.id !== S.oldest.item.id) rec('Newest release', S.newest, String(S.newest.item.year));
-    rec('Biggest binge', S.biggestShow, S.biggestShow && plural(tvSeen(S.biggestShow.item).eps, 'episode'));
+    rec('Biggest binge', S.biggestShow, S.biggestShow && plural(S.biggestShow.eps, 'episode'));
     rec('Most rewatched', S.mostRewatched, S.mostRewatched && S.mostRewatched.n + '× watched');
     if (!recs.length) return '';
     return '<h2 class="section-title">Records</h2><div class="st-records">' + recs.map(function (r) {
@@ -409,7 +427,7 @@
       var it = x.item;
       return openBtn(it, '<span class="st-rc-poster">' + poster(it, 'w92') + '</span>' +
         '<span class="st-rc-main"><b>' + esc(it.title) + '</b><small>' + (it.type === 'tv' ? 'TV' : 'Movie') + (it.year ? ' · ' + esc(it.year) : '') + '</small></span>' +
-        '<span class="st-rc-side"><span class="mini-stars">' + esc(num(it.rating) ? starText(Number(it.rating)) : '') + '</span><small>' + esc(fmtDate(x.d)) + '</small></span>', 'st-rc');
+        '<span class="st-rc-side">' + (num(it.rating) ? UI.starsHTML(Number(it.rating)) : '') + '<small>' + esc(fmtDate(x.d)) + '</small></span>', 'st-rc');
     }).join('') + '</div>';
   }
 
@@ -425,7 +443,7 @@
     var head = '<div class="page-head"><h1>Stats</h1></div>';
 
     if (!all.length) {
-      return head + '<div class="empty"><h2>No stats yet</h2><p>Add movies and shows to your library and your stats will show up here.</p></div>';
+      return head + '<div class="empty"><h2>No stats yet</h2><p>Add movies and shows to your library and your stats will show up here.</p><p><button type="button" class="btn primary" data-stats-search>Find a title</button></p></div>';
     }
 
     var out = head + library(S) + periodBar(S);
@@ -436,22 +454,22 @@
         plural(S.undated, 'title has', 'titles have') + ' no watch date yet, so ' + (S.undated === 1 ? 'it only counts' : 'they only count') +
         ' in All time. Open a title and set <b>Date watched</b> to place it in a year.</p></div>';
     } else if (S.undated && S.per !== 'all') {
-      note = '<div class="st-note subtle"><p>' + plural(S.undated, 'undated title') + ' not included — they show in All time.</p></div>';
+      note = '<div class="st-note subtle"><p>' + plural(S.undated, 'undated title') + ' not included. ' + (S.undated === 1 ? 'It shows' : 'They show') + ' in All time.</p></div>';
     }
 
-    if (!S.entries.length) {
+    if (!S.entries.length && !S.partial.length) {
       return out + note + '<div class="empty"><h2>Nothing watched ' + (S.per === 'all' ? 'yet' : 'in ' + esc(S.per)) + '</h2><p>Mark something as watched and it will show up here.</p></div>' + watchingNow(S);
     }
 
     var loading = (S.movieMissing || S.tvMissing || S.noGenre) ? '<p class="st-foot st-loading">Hours and genres fill in as details load.</p>' : '';
 
-    out += note + wrapUp(S) + kpis(S) + loading +
+    out += note + (S.entries.length ? wrapUp(S) : '') + kpis(S) + loading +
       '<div class="st-grid">' +
         timelineChart(S) +
         genreChart(S) +
         ratingChart(S) +
         splitBox(S) +
-        smallBars('Release decades', S.decades.map(function (d) { return { label: d.label.replace(/^(\d\d)(\d\d)s$/, '’$2s'), n: d.n }; }), 'Release years fill in as details load.', true) +
+        smallBars('Release decades', S.decades, 'Release years fill in as details load.', true) +
         smallBars('Day of the week', S.dow, 'Add watch dates to see your watch nights.', true) +
       '</div>' +
       posterRow(S.per === 'all' ? 'Highest rated' : 'Highest rated in ' + esc(S.per), S.top, true) +
@@ -462,12 +480,24 @@
     return out;
   }
 
+  var ROWS = '.st-periods,.st-strip,.st-row';
+  // Redraw in place: sideways scroll of the rows and the keyboard position stay.
   function paint() {
     if (!root) return;
-    var y = window.scrollY;
+    var x = Array.prototype.map.call(root.querySelectorAll(ROWS), function (el) { return el.scrollLeft; });
+    var a = document.activeElement, sel = '';
+    if (a && root.contains(a)) ['data-stats-period', 'data-stats-open', 'data-stats-tab'].forEach(function (k) {
+      if (a.hasAttribute(k)) sel = '.' + (a.className.split(' ')[0] || 'seg button') + '[' + k + '="' + CSS.escape(a.getAttribute(k)) + '"]';
+    });
     try { root.innerHTML = build(); }
     catch (e) { console.error('Stats render failed', e); root.innerHTML = '<div class="empty"><h2>Stats unavailable</h2><p>Something went wrong building your stats.</p></div>'; }
-    return y;
+    var rows = root.querySelectorAll(ROWS);
+    if (rows.length === x.length) rows.forEach(function (el, i) { if (x[i]) el.scrollLeft = x[i]; });
+    if (sel) { var b = root.querySelector(sel); if (b) b.focus({ preventScroll: true }); }
+  }
+  function centerPeriod() {
+    var bar = root.querySelector('.st-periods'), b = bar && bar.querySelector('[aria-pressed=true]');
+    if (b) bar.scrollLeft += b.getBoundingClientRect().left + b.offsetWidth / 2 - bar.getBoundingClientRect().left - bar.offsetWidth / 2;
   }
 
   function onClick(e) {
@@ -479,11 +509,13 @@
       paint();
       window.scrollTo(0, y);
       var btn = root.querySelector('[data-stats-period="' + period + '"]');
-      if (btn) { btn.focus({ preventScroll: true }); btn.scrollIntoView({ block: 'nearest', inline: 'center' }); }
+      if (btn) btn.focus({ preventScroll: true });
+      centerPeriod();
       return;
     }
     var o = e.target.closest('[data-stats-open]');
     if (o && window.Detail && Detail.open) { Detail.open(o.getAttribute('data-stats-open')); return; }
+    if (e.target.closest('[data-stats-search]')) { document.getElementById('openSearch').click(); return; }
     var t = e.target.closest('[data-stats-tab]');
     if (t) {
       var tabBtn = document.querySelector('[data-tab="' + t.getAttribute('data-stats-tab') + '"]');
@@ -510,6 +542,7 @@
     container.innerHTML = '';
     container.appendChild(root);
     paint();
+    centerPeriod();
     if (!hooked && window.Data && Data.on) {
       hooked = true;
       Data.on('change', schedule);
