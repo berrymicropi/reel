@@ -1,6 +1,9 @@
 /* Reel — detail view (window.Detail). See CONTRACT.md. */
 (function () {
   'use strict';
+  // An installed copy can mix this file with an older ui-kit.js while it updates.
+  if (!UI.leaveSheet) UI.leaveSheet = UI.closeSheet;
+  if (!UI.fmtRuntime) UI.fmtRuntime = function (m) { return m ? Math.floor(m / 60) + 'h ' + m % 60 + 'm' : ''; };
 
   var STAR_PATH = 'M12 2.6l2.93 5.94 6.55.95-4.74 4.62 1.12 6.53L12 17.56l-5.86 3.08 1.12-6.53-4.74-4.62 6.55-.95z';
   var ICON = {
@@ -44,11 +47,8 @@
   }
   function toast(msg, opts) { if (window.UI && UI.toast) UI.toast(msg, opts || {}); }
   function hasTmdb() { return !!(window.Data && (typeof Data.hasTmdb !== 'function' || Data.hasTmdb())); }
-  function fmtRuntime(m) {
-    if (!m) return '';
-    var h = Math.floor(m / 60), r = m % 60;
-    return h ? (h + 'h' + (r ? ' ' + r + 'm' : '')) : r + 'm';
-  }
+  function fmtRuntime(m) { return UI.fmtRuntime(m); }
+  function $id(id) { return document.getElementById(id); }
   function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
   function q(sel) { return panel ? panel.querySelector(sel) : null; }
   function alive() { return !!(panel && panel.isConnected && S); }
@@ -68,6 +68,11 @@
   function typeOf() { return f('type') || 'movie'; }
   function tmdbOf() { return f('tmdbId'); }
 
+  // A removed library entry as a "not in your library" page.
+  function asResult(it) {
+    return { key: it.type + '-' + it.tmdbId, tmdbId: it.tmdbId, type: it.type, title: it.title, year: it.year, poster: it.poster, backdrop: it.backdrop, overview: it.overview, releaseDate: it.releaseDate };
+  }
+
   // ---------- open / navigation ----------
   function resolve(ref) {
     if (ref && typeof ref === 'object') {
@@ -77,6 +82,10 @@
     }
     var it = Data.get(ref);
     if (it && !it.deleted) return { id: it.id, result: null };
+    if (it && it.tmdbId != null) { // removed since (an undone add, say): its page still works
+      var other = Data.findByTmdb(it.type, it.tmdbId);
+      return other ? { id: other.id, result: null } : { id: null, result: asResult(it) };
+    }
     return null;
   }
 
@@ -84,25 +93,30 @@
   // hist entries: {kind:'detail', ref, scrollTop} | {kind:'person', id, scrollTop}
   function panelAlive() { return !!(panel && panel.isConnected); }
   // Returns the sheet panel for a view. reuse=true keeps the current panel (in-sheet navigation).
-  function host(className, reuse) {
+  function host(className, reuse, onBack) {
+    var label = className === 'person' ? 'Person' : 'Title details';
     if (!(reuse && panelAlive())) {
       hist = [];
       panel = null;
-      var p = UI.openSheet('<div class="dwrap"></div>', { className: className, onClose: onClose });
+      var p = UI.openSheet('<div class="dwrap"></div>', { className: className, onClose: onClose, onBack: onBack, label: label });
       panel = p || null;
       hist = [];
     } else {
       panel.className = 'panel ' + className;
       panel.innerHTML = '<div class="dwrap"></div>';
     }
-    if (panel) panel.setAttribute('aria-label', className === 'person' ? 'Person' : 'Title details');
+    $id('sheet').setAttribute('aria-label', label);
     return panel;
   }
+  // where we are on this page, for Back
+  function here() { return { kind: 'detail', ref: refOf(), scrollTop: panel ? panel.scrollTop : 0, rows: rowScroll() }; }
+  function rowScroll() { var c = q('.cast'), x = q('.recs'); return [c ? c.scrollLeft : 0, x ? x.scrollLeft : 0]; }
+  function scrollRows(v) { var c = q('.cast'), x = q('.recs'); if (v && c && v[0]) c.scrollLeft = v[0]; if (v && x && v[1]) x.scrollLeft = v[1]; }
   function pushHist(entry) { hist.push(entry); }
   function leaveDetail() {
     if (!S) return;
-    flushNotes();
-    hist.push({ kind: 'detail', ref: refOf(), scrollTop: panel ? panel.scrollTop : 0 });
+    flushDates(); flushNotes();
+    hist.push(here());
     S = null;
   }
 
@@ -111,13 +125,13 @@
     if (!window.Data) return;
     var r = resolve(ref);
     if (!r) { toast('That title is no longer in your library'); return; }
-    flushNotes();
+    flushDates(); flushNotes();
     var reuse = !!opts.nav && panelAlive();
     S = null;
-    if (!host('detail', reuse)) return;
+    if (!host('detail', reuse, opts.onBack)) return;
     S = {
       id: r.id, result: r.result, details: null, dState: 'idle',
-      scores: null, sState: 'idle', scoresFor: null, token: {}, matchOpen: false, trailerOn: false, scrollTop: 0, progOpen: false, wantScroll: opts.scrollTop || 0
+      scores: null, sState: 'idle', scoresFor: null, token: {}, matchOpen: false, trailerOn: false, scrollTop: 0, progOpen: false, wantScroll: opts.scrollTop || 0, wantRows: opts.rows, notesBase: '', rwDraft: '', day: today()
     };
     if (window.Person && Person._detach) Person._detach();
     listen();
@@ -131,7 +145,7 @@
   function refOf() { return S.id || S.result; }
 
   function goRec(result) {
-    hist.push({ kind: 'detail', ref: refOf(), scrollTop: panel.scrollTop });
+    hist.push(here());
     open(result, { nav: true });
   }
   function goPerson(id) {
@@ -149,20 +163,22 @@
     }
     var r = resolve(h.ref);
     if (!r && typeof h.ref === 'string') return goBack();
-    open(h.ref, { nav: true, scrollTop: h.scrollTop });
+    open(h.ref, { nav: true, scrollTop: h.scrollTop, rows: h.rows });
   }
 
   function onClose() {
-    flushNotes();
+    flushDates(); flushNotes();
     hist = [];
     S = null;
     panel = null;
     if (window.Person && Person._detach) Person._detach();
   }
-  function close() { flushNotes(); if (window.UI && UI.closeSheet) UI.closeSheet(); }
+  function close() { UI.leaveSheet(); }
 
   // ---------- data loading ----------
-  function loadDetails() {
+  var FRESH = 6 * 3600e3;
+  // quiet: refresh what's already on screen without showing the loading placeholders
+  function loadDetails(quiet) {
     var type = typeOf(), id = tmdbOf(), tok = S.token;
     if (id == null || !hasTmdb() || typeof Data.details !== 'function') {
       S.dState = 'none';
@@ -170,24 +186,29 @@
       loadScores();
       return;
     }
-    S.dState = 'loading';
-    paintAsync();
-    loadScores();
+    if (!quiet) { S.dState = 'loading'; paintAsync(); loadScores(); }
     Promise.resolve().then(function () { return Data.details(type, id); }).then(function (d) {
       if (!S || S.token !== tok) return;
+      if (quiet && !d) return;
       S.details = d || null;
       S.dState = d ? 'ok' : 'error';
+      S.loadedAt = Date.now();
       paintHead();
-      paintAsync();
+      if (!(quiet && S.trailerOn)) paintAsync();
+      paintFooter();
       if (S.wantScroll && panel) { panel.scrollTop = S.wantScroll; }
-      S.wantScroll = 0;
+      if (S.wantRows) scrollRows(S.wantRows);
+      S.wantScroll = 0; S.wantRows = null;
       loadScores();
     }, function () {
-      if (!S || S.token !== tok) return;
+      if (!S || S.token !== tok || quiet) return;
       S.dState = navigator.onLine === false ? 'offline' : 'error';
       paintAsync();
+      loadScores();
+      paintScores();
     });
   }
+  function retry() { S.token = {}; S.scoresFor = null; S.scores = null; S.sState = 'idle'; loadDetails(); }
 
   function loadScores() {
     var imdb = f('imdbId'), tok = S.token;
@@ -210,8 +231,8 @@
   function render() {
     var wrap = q('.dwrap') || panel;
     wrap.innerHTML =
-      '<button class="close" type="button" aria-label="Close" data-act="close">' + ICON.close + '</button>' +
-      (hist.length ? '<button class="close back" type="button" aria-label="Back" data-act="back">' + ICON.back + '</button>' : '') +
+      '<div class="sbar"><button class="close" type="button" aria-label="Close" data-act="close">' + ICON.close + '</button>' +
+      (hist.length ? '<button class="close back" type="button" aria-label="Back" data-act="back">' + ICON.back + '</button>' : '') + '</div>' +
       '<div class="hero" id="dHero"><div class="hero-img"></div></div>' +
       '<div class="head" id="dHead"></div>' +
       '<div class="body">' +
@@ -224,9 +245,9 @@
       '</div>';
     paintHead();
     paintMine();
-    paintNotes();
+    paintNotes(true);
     paintAsync();
-    paintFooter();
+    paintFooter(true);
   }
 
   function paintHead() {
@@ -246,7 +267,7 @@
       var se = f('seasons'), ep = f('episodes');
       var bits = [];
       if (se) bits.push(plural(se, 'season'));
-      if (ep) bits.push(ep + ' eps');
+      if (ep) bits.push(plural(+ep, 'ep'));
       if (bits.length) facts.push(bits.join(' · '));
     } else {
       var rt = f('runtime');
@@ -261,6 +282,7 @@
     var obj = it || S.result || { title: f('title'), type: type };
     var posterHTML = (window.UI && UI.posterHTML) ? UI.posterHTML(Object.assign({}, obj, { poster: ps || obj.poster }), 'w342') : '<div class="poster"></div>';
     var mine = it && it.rating ? '<span class="d-myrating" title="Your rating">★ ' + esc(it.rating) + '</span>' : '';
+    var was = q('.d-poster img.ok'), wasSrc = was && was.getAttribute('src');
     head.innerHTML =
       '<div class="d-poster">' + posterHTML + '</div>' +
       '<div class="d-titles">' +
@@ -270,6 +292,7 @@
         nextEpHTML() +
         '<div class="scores" id="dScores"></div>' +
       '</div>';
+    var im = q('.d-poster img'); if (im && im.getAttribute('src') === wasSrc) im.classList.add('ok'); // already on screen: don't fade it in again
     paintScores();
   }
 
@@ -294,7 +317,7 @@
     var va = f('voteAverage');
     if (va && +va > 0) {
       var tm = tmdbOf();
-      var href = imdbUrl || (tm != null ? 'https://www.themoviedb.org/' + typeOf() + '/' + encodeURIComponent(tm) : '');
+      var href = tm != null ? 'https://www.themoviedb.org/' + typeOf() + '/' + encodeURIComponent(tm) : imdbUrl;
       out.push('<a class="score" href="' + esc(href) + '" target="_blank" rel="noopener" title="TMDB user score"><b class="tm">TMDB</b>' + (Math.round(+va * 10) / 10).toFixed(1) + '</a>');
     }
     if (S.sState === 'loading' || (S.dState === 'loading' && !out.length)) {
@@ -304,12 +327,16 @@
     box.hidden = !out.length;
   }
   function nextEpHTML() {
-    var d = S.details, ne = d && d.nextEpisode;
-    if (typeOf() !== 'tv' || !ne || (ne.s == null && ne.e == null && !ne.date)) return '';
-    var code = (ne.s != null ? 'S' + ne.s : '') + (ne.e != null ? 'E' + ne.e : '');
-    var when = airDate(ne.date);
-    if (ne.date && ne.date < today()) return '';
-    return '<div class="d-nextep" title="' + esc(ne.name ? 'Next episode: ' + ne.name : 'Next episode') + '"><i aria-hidden="true"></i>Next episode' + (code ? ': <b>' + esc(code) + '</b>' : '') + (when ? ' \u00b7 <span>' + esc(when) + '</span>' : '') + '</div>';
+    var when, rel = f('releaseDate');
+    if (typeOf() !== 'tv') {
+      if (!rel || rel <= today()) return '';
+      return '<div class="d-nextep"><i aria-hidden="true"></i>Comes out <span>' + esc(airDate(rel)) + '</span></div>';
+    }
+    var it = live(), ne = (S.details && S.details.nextEpisode) || (it && it.nextEp);
+    if (!ne || (ne.s == null && ne.e == null && !ne.date) || (ne.date && ne.date < today())) return '';
+    var code = ne.s === 0 ? 'Special' : (ne.s != null ? 'S' + ne.s : '') + (ne.e != null ? ' E' + ne.e : '');
+    when = airDate(ne.date);
+    return '<div class="d-nextep" title="' + esc(ne.name ? 'Next episode: ' + ne.name : 'Next episode') + '"><i aria-hidden="true"></i>' + (ne.s === 1 && ne.e === 1 ? 'Premieres' : 'Next episode' + (code ? ': <b>' + esc(code) + '</b>' : '')) + (when ? ' \u00b7 <span>' + esc(when) + '</span>' : '') + '</div>';
   }
   function airDate(s) {
     if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
@@ -339,45 +366,34 @@
 
   function itemAlerts() {
     var it = live();
-    if (!it || typeof Data.alerts !== 'function') return [];
-    var list;
-    try { list = Data.alerts() || []; } catch (e) { list = []; }
-    var gone = S.dismissed || {};
-    return list.filter(function (a) { return a && a.id === it.id && !gone[alertKey(a)]; });
+    return it ? Data.alerts().filter(function (a) { return a.itemId === it.id; }) : [];
   }
-  function alertKey(a) { return (a.kind || '') + ':' + (a.text || ''); }
+  var ALERT_LABEL = { streaming: 'Now streaming', episode: 'New episode', season: 'New season', release: 'Release' };
   function paintNotice() {
     var box = q('#dNotice'), it = live();
     if (!box) return;
     var html = '';
     itemAlerts().forEach(function (a) {
-      var label = a.kind === 'streaming' ? 'Now streaming' : (a.kind === 'episode' ? 'New episode' : 'New season');
-      html += '<div class="d-alert k-' + esc(a.kind || 'season') + '" role="status"><span class="d-apill">' + label + '</span><span class="d-atxt">' + esc(a.text || '') + '</span>' +
-        '<button type="button" class="d-ax" data-act="dismissAlert" data-k="' + esc(alertKey(a)) + '" aria-label="Dismiss">' + ICON.close + '</button></div>';
+      html += '<div class="d-alert k-' + esc(a.kind) + '" role="status"><span class="d-apill">' + (ALERT_LABEL[a.kind] || 'New') + '</span><span class="d-atxt">' + esc(UI.alertText(a, it.title)) + '</span>' +
+        '<button type="button" class="d-ax" data-act="dismissAlert" data-k="' + esc(a.id) + '" aria-label="Dismiss">' + ICON.close + '</button></div>';
     });
     if (it && (it.match === 'review' || it.match === 'none')) {
-      var msg = it.match === 'none'
-        ? (it.tmdbId == null ? 'We haven\u2019t matched this title yet.' : 'We guessed this match.')
-        : 'We guessed this match \u2014 wrong title?';
-      html += '<div class="d-notice">' + ICON.info + '<span>' + msg + '</span><button type="button" class="link" data-act="match" data-f="nmatch">Change match</button></div>';
+      var guessed = it.tmdbId != null;
+      html += '<div class="d-notice">' + ICON.info + '<span>' + (guessed ? 'We guessed this match. Is it the right title?' : 'We haven\u2019t matched this title yet.') + '</span>' +
+        (guessed ? '<button type="button" class="link" data-act="matchok">Looks right</button>' : '') +
+        '<button type="button" class="link" data-act="match" data-f="nmatch">Change match</button></div>';
     }
-    box.innerHTML = html;
-  }
-  function dismissAlert(k) {
-    var a = itemAlerts().filter(function (x) { return alertKey(x) === k; })[0];
-    S.dismissed = S.dismissed || {};
-    S.dismissed[k] = 1;
-    if (a && typeof Data.dismissAlert === 'function') { try { Data.dismissAlert(a.id, a.kind); } catch (e) { } }
-    paintNotice();
+    if (box._h !== html) { box.innerHTML = html; box._h = html; }
   }
 
   function paintStatus() {
     var box = q('#dStatus'), it = live(), st = it ? it.status : '';
     if (!box) return;
-    box.innerHTML = '<div class="status" role="group" aria-label="Status">' + ['watchlist', 'watching', 'watched'].map(function (k) {
+    var sh = '<div class="status" role="group" aria-label="Status">' + ['watchlist', 'watching', 'watched'].map(function (k) {
       return '<button type="button" data-status="' + k + '" data-f="st-' + k + '" aria-pressed="' + (st === k) + '">' + ICON[k] + '<span>' + STATUS_LABEL[k] + '</span></button>';
     }).join('') + '</div>' +
-      (it ? '' : '<p class="d-hint">Not in your library yet \u2014 pick a list to add it, then rate it and log when you watched.</p>');
+      (it ? '' : '<p class="d-hint">Not in your library yet. Pick a list to add it, then rate it and log when you watched.</p>');
+    if (box._h !== sh) { box.innerHTML = sh; box._h = sh; }
   }
 
   function starsHTML(v) {
@@ -395,18 +411,27 @@
     return v ? esc(v % 1 ? v.toFixed(1) : String(v)) + '<small>/5</small>' : '<small class="d-unrated">Not rated</small>';
   }
 
+  function dateBox(id, label, value, act) {
+    return '<h3><label for="' + id + '">' + label + '</label></h3>' +
+      '<div class="date-row"><input type="date" id="' + id + '" data-f="' + id + '" min="1900-01-01" max="' + today() + '" value="' + esc(value || '') + '">' +
+      '<button type="button" class="btn" data-act="' + act + '" data-f="' + act + '">Today</button></div>';
+  }
+  function editingDate() { return !!q('input[type=date]:focus-within'); }
   function paintMine() {
     if (!alive()) return;
+    if (dateBase && !editingDate()) flushDates(); // a date typed a moment ago, not saved yet
+    var focusKey = focusedKey();
     paintNotice();
     paintStatus();
     var box = q('#dMine'), it = live();
     if (!box) return;
-    var focusKey = focusedKey();
-    if (!it) { box.innerHTML = ''; return; }
+    if (!it) { box.innerHTML = box._h = ''; restoreFocus(focusKey); return; }
+    if (editingDate()) { S.mineStale = true; return; } // redrawing now would throw away a half-typed date
+    S.mineStale = false; S.shownOn = it.watchedOn;
     var v = it.rating || 0;
     var html = '';
     html += '<section class="box d-rate"><div class="d-boxhead"><h3>Your rating</h3>' +
-      '<button type="button" class="fav-btn" id="favBtn" data-act="fav" data-f="fav" aria-pressed="' + !!it.favorite + '" aria-label="Favorite">' + ICON.heart + '<span>' + (it.favorite ? 'Favorite' : 'Favorite') + '</span></button></div>' +
+      '<button type="button" class="fav-btn" id="favBtn" data-act="fav" data-f="fav" aria-pressed="' + !!it.favorite + '" aria-label="Favorite">' + ICON.heart + '<span>Favorite</span></button></div>' +
       '<div class="rate-row">' +
         '<div class="stars" role="slider" tabindex="0" data-f="stars" aria-label="Your rating" aria-valuemin="0" aria-valuemax="5" aria-valuenow="' + v + '" aria-valuetext="' + (v ? v + ' out of 5 stars' : 'Not rated') + '">' + starsHTML(v) + '</div>' +
         '<span class="rate-val" aria-hidden="true">' + rateValHTML(v) + '</span>' +
@@ -414,68 +439,65 @@
       '</div></section>';
 
     // dates
+    var watches = (it.status === 'watched' ? it.rewatches || [] : Data.watchDates(it)).slice().sort().reverse();
+    var earlier = watches.length ? '<ul class="diary" aria-label="Earlier watches">' + watches.map(function (d) {
+      return '<li><span>' + esc(fmtDate(d)) + '</span><button type="button" data-act="rmrewatch" data-date="' + esc(d) + '" aria-label="Remove the watch on ' + esc(fmtDate(d)) + '">Remove</button></li>';
+    }).join('') + '</ul>' : '';
     if (it.status === 'watched') {
-      var watches = (it.rewatches || []).slice().sort().reverse();
-      html += '<section class="box d-dates"><h3><label for="watchedOn">Date watched</label></h3>' +
-        '<div class="date-row"><input type="date" id="watchedOn" data-f="watchedOn" max="' + today() + '" value="' + esc(it.watchedOn || '') + '">' +
-        '<button type="button" class="btn" data-act="today" data-f="today">Today</button></div>' +
-        (it.watchedOn ? '' : '<p class="d-sub">No date yet \u2014 add it if you remember.</p>') +
-        '<div class="d-rewatch"><div class="d-rwhead"><span class="label">' + (watches.length ? 'Rewatches <em>' + watches.length + '</em>' : 'Watched it again?') + '</span>' +
-        '<span class="d-rwadd"><input type="date" id="rewatchOn" data-f="rewatchOn" aria-label="Rewatch date" max="' + today() + '" value="' + today() + '"><button type="button" class="btn ghost" data-act="rewatch" data-f="rewatch">+ Log a rewatch</button></span></div>' +
-        (watches.length ? '<ul class="diary">' + watches.map(function (d) {
-          return '<li><span>' + esc(fmtDate(d)) + '</span><button type="button" data-act="rmrewatch" data-date="' + esc(d) + '" aria-label="Remove rewatch on ' + esc(fmtDate(d)) + '">Remove</button></li>';
-        }).join('') + '</ul>' : '') +
-        '</div></section>';
+      html += '<section class="box d-dates">' + dateBox('watchedOn', watches.length ? 'Last watched' : 'Date watched', it.watchedOn, 'today') +
+        (it.watchedOn
+          ? '<div class="d-rewatch"><div class="d-rwhead"><span class="label">Watched it again?</span>' +
+            '<span class="d-rwadd"><input type="date" id="rewatchOn" data-f="rewatchOn" aria-label="Rewatch date" min="1900-01-01" max="' + today() + '" value="' + esc(S.rwDraft || today()) + '"><button type="button" class="btn ghost" data-act="rewatch" data-f="rewatch">+ Log a rewatch</button></span></div>'
+          : '<p class="d-sub">No date yet. Add it if you remember.</p>' + (watches.length ? '<div class="d-rewatch">' : '')) +
+        (watches.length ? '<div class="d-rwhead d-earlier"><span class="label">Earlier watches <em>' + watches.length + '</em></span></div>' + earlier : '') +
+        (it.watchedOn || watches.length ? '</div>' : '') + '</section>';
     } else if (it.status === 'watching') {
-      html += '<section class="box d-dates"><h3><label for="startedOn">Started watching</label></h3>' +
-        '<div class="date-row"><input type="date" id="startedOn" data-f="startedOn" max="' + today() + '" value="' + esc(it.startedOn || '') + '">' +
-        '<button type="button" class="btn" data-act="todayStart" data-f="todayStart">Today</button></div></section>';
+      html += '<section class="box d-dates">' + dateBox('startedOn', 'Started watching', it.startedOn, 'todayStart') +
+        (watches.length ? '<div class="d-rewatch"><div class="d-rwhead"><span class="label">Earlier watches <em>' + watches.length + '</em></span></div>' + earlier + '</div>' : '') + '</section>';
     }
 
     // tv progress
     if (it.status === 'watching' && it.type === 'tv') html += progressHTML(it);
 
-    box.innerHTML = html;
+    if (box._h !== html) { box.innerHTML = html; box._h = html; } else showRating(v);
     restoreFocus(focusKey);
   }
 
-  function seasonEps() { var se = f('seasonEps'); return Array.isArray(se) ? se.filter(function (n) { return n > 0; }) : []; }
-  function nextEp(p) {
-    var se = seasonEps(), seasons = se.length || f('seasons') || 0;
-    if (!p) return { s: 1, e: 1 };
-    var inS = se[p.s - 1];
-    if (inS && p.e >= inS) {
-      if (seasons && p.s >= seasons) return null; // finished
-      return { s: p.s + 1, e: 1 };
-    }
-    return { s: p.s, e: p.e + 1 };
-  }
+  function option(v, label, sel) { return '<option value="' + v + '"' + (sel ? ' selected' : '') + '>' + label + '</option>'; }
   function progressHTML(it) {
-    var p = it.progress, se = seasonEps(), total = se.reduce(function (a, b) { return a + b; }, 0) || f('episodes') || 0;
-    var done = 0;
-    if (p && se.length) { for (var i = 0; i < p.s - 1 && i < se.length; i++) done += se[i]; done += p.e; }
-    var pct = total && p ? Math.min(100, Math.round(done / total * 100)) : 0;
-    var nx = nextEp(p);
-    var s = p ? p.s : 1, e = p ? p.e : 0, inS = se[s - 1];
-    var open = !!S.progOpen;
-    // compact line: "S2 · E5  of 13   [+1 ep] [v]"
+    var info = Data.tv(it), p = it.progress, se = it.seasonEps || [], open = !!S.progOpen;
+    var s = p ? p.s : 1, e = p ? p.e : 0, inS = se[s - 1], nx = info.next, total = info.total || it.episodes || 0;
+    var pct = info.known && p ? (info.done >= total ? 100 : Math.min(99, Math.round(info.done / total * 100))) : 0;
+    var btn = it.stopped ? '<button type="button" class="d-plus" data-act="resume" data-f="nextep">Resume</button>'
+      : nx ? '<button type="button" class="d-plus" data-act="nextep" data-f="nextep" title="Mark S' + nx.s + ' E' + nx.e + ' watched" aria-label="Mark season ' + nx.s + ' episode ' + nx.e + ' watched">+1 ep</button>'
+      : info.canFinish ? '<button type="button" class="d-plus fin" data-act="finish" data-f="nextep" aria-label="Finish: mark the show as watched">' + ICON.watched + 'Finish</button>' : '';
+    // what's left, or when more is coming
+    var note = it.stopped ? 'You stopped watching this one.'
+      : info.caughtUp ? (!info.aired ? 'Nothing has come out yet' : info.canFinish && it.ended ? 'That\u2019s all of it' : 'You\u2019re all caught up') +
+        (info.upcoming ? '. ' + (info.upcoming.e === 1 ? 'Season ' + info.upcoming.s + ' starts ' : 'S' + info.upcoming.s + ' E' + info.upcoming.e + ' comes out ') + UI.dayText(info.upcoming.date) + '.' : '.')
+      : info.known ? 'Up next: S' + nx.s + ' E' + nx.e + ' \u00b7 ' + info.left + ' to watch' : 'Up next: S' + nx.s + ' E' + nx.e;
     var html = '<section class="box d-prog' + (open ? ' open' : '') + '">' +
       '<div class="d-pline">' +
         '<span class="d-plabel">Progress</span>' +
-        '<span class="d-epnow">' + (p ? 'S' + p.s + ' \u00b7 E' + p.e : 'Not started') + (p && inS ? ' <small>of ' + inS + '</small>' : '') + '</span>' +
-        (nx ? '<button type="button" class="d-plus" data-act="nextep" data-f="nextep" title="Mark S' + nx.s + ' E' + nx.e + ' watched" aria-label="Mark S' + nx.s + ' E' + nx.e + ' watched">+1 ep</button>'
-            : '<button type="button" class="d-plus fin" data-act="finish" data-f="finish">' + ICON.watched + 'Mark watched</button>') +
+        '<span class="d-epnow">' + (p ? 'S' + p.s + ' \u00b7 E' + p.e : 'Not started') + (p && inS ? ' <small>of ' + inS + '</small>' : '') + '</span>' + btn +
         '<button type="button" class="d-pexp" data-act="progToggle" data-f="progToggle" aria-expanded="' + open + '" aria-label="' + (open ? 'Hide' : 'Show') + ' episode controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>' +
       '</div>' +
-      (total && p ? '<div class="bar d-bar" role="progressbar" aria-label="Series progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' : '') +
-      (open ? '<div class="d-pmore">' +
-        '<div class="d-pmeta">' + (nx ? 'Up next: S' + nx.s + ' E' + nx.e : 'You\u2019re all caught up \uD83C\uDF89') + (total ? '<span>' + (p ? done + ' / ' + total + ' eps \u00b7 ' + pct + '%' : total + ' eps') + '</span>' : '') + '</div>' +
-        '<div class="stepper">' +
-          '<div class="d-stepgrp"><span class="label">Season</span><div class="num"><button type="button" data-act="s-" data-f="s-" aria-label="Previous season">\u2212</button><span aria-live="polite">' + s + '</span><button type="button" data-act="s+" data-f="s+" aria-label="Next season">+</button></div></div>' +
-          '<div class="d-stepgrp"><span class="label">Episode</span><div class="num"><button type="button" data-act="e-" data-f="e-" aria-label="Previous episode">\u2212</button><span aria-live="polite">' + e + '</span><button type="button" data-act="e+" data-f="e+" aria-label="Next episode">+</button></div></div>' +
-        '</div></div>' : '') +
-      '</section>';
-    return html;
+      (info.known && p ? '<div class="bar d-bar" role="progressbar" aria-label="Series progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' : '') +
+      '<p class="d-pnote"><span>' + note + '</span>' + (info.known && p ? '<span>' + info.done + ' of ' + total + ' \u00b7 ' + pct + '%</span>' : '') + '</p>';
+    if (open) {
+      var seasons = Math.max(se.length, it.seasons || 0, s, 1), eps = inS || Math.max(e + 20, 30), so = '', eo = '', i;
+      for (i = 1; i <= seasons; i++) so += option(i, i, i === s);
+      var out = info.known ? info.aired - se.slice(0, s - 1).reduce(function (a, b) { return a + b; }, 0) : Infinity;
+      for (i = 0; i <= Math.max(eps, e); i++) eo += option(i, i ? i + (i > out ? ' (not out yet)' : '') : 'None yet', i === e);
+      html += '<div class="d-pmore"><div class="stepper">' +
+          '<label class="d-stepgrp"><span class="label">Season</span><span class="select"><select id="progS" data-f="progS">' + so + '</select></span></label>' +
+          '<label class="d-stepgrp"><span class="label">Last episode watched</span><span class="select"><select id="progE" data-f="progE">' + eo + '</select></span></label>' +
+        '</div><div class="d-progact">' +
+          (p || Object.keys(Data.epsByYear(it)).length ? '<button type="button" class="btn ghost" data-act="startover" data-f="startover">Start over</button>' : '') +
+          (it.stopped ? '' : '<button type="button" class="btn ghost" data-act="stop" data-f="stop">Stop watching</button>') +
+        '</div></div>';
+    }
+    return html + '</section>';
   }
 
   function paintNotes(force) {
@@ -483,20 +505,26 @@
     var box = q('#dNotes'), it = live();
     if (!box) return;
     if (!it) { box.innerHTML = ''; return; }
-    var ta = q('#notes');
+    var ta = q('#notes'), text = noteText(it);
     if (ta && !force) {
-      if (document.activeElement !== ta && notesTimer == null && ta.value !== (it.notes || '')) ta.value = it.notes || '';
+      // nothing unsaved in the box: show what another device wrote, even while the cursor is in it
+      if (ta.value === S.notesBase && text !== S.notesBase) {
+        var a = ta.selectionStart, b = ta.selectionEnd;
+        ta.value = S.notesBase = text;
+        if (document.activeElement === ta) ta.setSelectionRange(a, b);
+      }
       return;
     }
+    S.notesBase = text;
     box.innerHTML = '<section class="box d-notesbox"><h3><label for="notes">Notes &amp; review</label><span class="saved" id="savedTag" aria-live="polite">Saved</span></h3>' +
-      '<textarea id="notes" data-f="notes" placeholder="What did you think? Favorite scenes, who you watched it with\u2026" rows="4">' + esc(it.notes || '') + '</textarea></section>';
+      '<textarea id="notes" data-f="notes" placeholder="What did you think? Favorite scenes, who you watched it with\u2026" rows="4">\n' + esc(text) + '</textarea></section>';
   }
 
   function paintAsync() {
     if (!alive()) return;
     var box = q('#dAsync');
     if (!box) return;
-    var d = S.details, st = S.dState, html = '';
+    var d = S.details, st = S.dState, html = '', rows = rowScroll();
     var loading = st === 'loading' || st === 'idle';
 
     // trailer
@@ -525,7 +553,7 @@
         rows += '<div class="prov-row"><span class="k">' + r[1] + '</span><span class="pl">' + list.map(function (o) {
           var p = o.p, logo = img(p.logo, 'w92');
           if (o.mine && /flatrate|free|ads/.test(r[0]) && mineOn.indexOf(p.name) < 0) mineOn.push(p.name);
-          return '<a class="prov' + (o.mine ? ' mine' : '') + '" href="' + esc(pv.link || '#') + '" target="_blank" rel="noopener" title="' + esc(r[1] + ' on ' + p.name + (o.mine ? ' \u00b7 your service' : '')) + '">' + (logo ? '<img src="' + esc(logo) + '" alt="" loading="lazy">' : '<i class="pi">' + esc((p.name || '?').charAt(0)) + '</i>') +
+          return '<a class="prov' + (o.mine ? ' mine' : '') + '" href="' + esc(pv.link || '#') + '" target="_blank" rel="noopener" title="' + esc(r[1] + ' on ' + p.name + (o.mine ? ' \u00b7 your service' : '')) + '">' + (logo ? '<img src="' + esc(logo) + '" alt="" loading="lazy" onerror="this.remove()">' : '<i class="pi">' + esc((p.name || '?').charAt(0)) + '</i>') +
             '<span class="pn">' + esc(p.name) + (o.mine ? '<em class="ys">Your service</em>' : '') + '</span></a>';
         }).join('') + '</span></div>';
       });
@@ -542,7 +570,8 @@
       people += crewHTML(d, type);
       if (type === 'tv' && d.network) people += '<div><span>Network</span>' + esc(d.network) + '</div>';
       if (type === 'tv' && d.status) people += '<div><span>Status</span>' + esc(d.status) + '</div>';
-      if (type === 'tv' && d.epRuntime) people += '<div><span>Episodes</span>~' + esc(fmtRuntime(d.epRuntime)) + ' each</div>';
+      var lib = live(), er = (lib && lib.rtFor !== null && lib.epRuntime) || d.epRuntime;
+      if (type === 'tv' && er) people += '<div><span>Episodes</span>~' + esc(fmtRuntime(er)) + ' each</div>';
     }
     if (ov || tag || people || loading) {
       html += '<section class="box d-about"><h3>About</h3>' +
@@ -559,7 +588,7 @@
       var canPerson = !!(window.Person && Person.open);
       html += '<section class="d-sec"><h3 class="d-h">Cast</h3><div class="cast">' + d.cast.slice(0, 20).map(function (c) {
         var pi = img(c.profile, 'w185');
-        var face = (pi ? '<img src="' + esc(pi) + '" alt="" loading="lazy">' : '<span class="ci">' + esc(initials(c.name)) + '</span>');
+        var face = (pi ? '<img src="' + esc(pi) + '" alt="" loading="lazy" data-ini="' + esc(initials(c.name)) + '">' : '<span class="ci">' + esc(initials(c.name)) + '</span>');
         var txt = '<span class="cn">' + esc(c.name) + '</span>' + (c.character ? '<small>' + esc(c.character) + '</small>' : '');
         if (canPerson && c.id != null) {
           return '<button type="button" class="cast-p" data-act="person" data-pid="' + esc(c.id) + '" aria-label="' + esc(c.name + (c.character ? ' as ' + c.character : '')) + '">' + face + txt + '</button>';
@@ -582,11 +611,12 @@
       if (!hasTmdb()) html += '<p class="d-sub d-degrade">' + ICON.info + '<span>Add a free TMDB key in Settings to see where to stream, the trailer, cast and recommendations.</span></p>';
       else if (tmdbOf() == null && !(it && (it.match === 'none' || it.match === 'review'))) html += '<p class="d-sub d-degrade">' + ICON.info + '<span>Not matched to a title yet.</span></p>';
     } else if (st === 'error' || st === 'offline') {
-      html += '<p class="d-sub d-degrade">' + ICON.info + '<span>' + (st === 'offline' ? 'You\u2019re offline \u2014 streaming info and recommendations will load when you\u2019re back.' : 'Couldn\u2019t load more details.') + '</span><button type="button" class="link" data-act="retry">Retry</button></p>';
+      html += '<p class="d-sub d-degrade">' + ICON.info + '<span>' + (st === 'offline' ? 'You\u2019re offline. Streaming info and recommendations will load when you\u2019re back.' : 'Couldn\u2019t load more details.') + '</span><button type="button" class="link" data-act="retry">Retry</button></p>';
     }
 
     box.innerHTML = html;
     decorateRecs();
+    scrollRows(rows);
   }
 
   // ---------- my services ----------
@@ -649,26 +679,26 @@
   function crewHTML(d, type) {
     var canPerson = !!(window.Person && Person.open);
     var crew = Array.isArray(d.crew) ? d.crew : [];
+    function did(c, job) { return String(c.job || '').split(/,\s*/).indexOf(job) >= 0; } // one person can hold several jobs
     function names(list) {
       var seen = {};
       return list.filter(function (c) { var k = c.id != null ? 'i' + c.id : 'n' + c.name; if (seen[k]) return false; seen[k] = 1; return true; }).map(function (c) {
         return canPerson && c.id != null
-          ? '<button type="button" class="d-pl" data-act="person" data-pid="' + esc(c.id) + '">' + esc(c.name) + '</button>'
-          : '<b class="d-pn">' + esc(c.name) + '</b>';
-      }).join('<i class="d-pc">, </i>');
+          ? '<span class="d-pw"><button type="button" class="d-pl" data-act="person" data-pid="' + esc(c.id) + '">' + esc(c.name) + '</button></span>'
+          : '<span class="d-pw"><b class="d-pn">' + esc(c.name) + '</b></span>';
+      }).join('');
     }
     var groups = [];
     var main = type === 'tv'
       ? crew.filter(function (c) { return /creat/i.test(c.job || ''); })
-      : crew.filter(function (c) { return c.job === 'Director'; });
+      : crew.filter(function (c) { return did(c, 'Director'); });
     if (!main.length) {
       var legacy = type === 'tv' ? d.creators : d.director;
       if (Array.isArray(legacy) && legacy.length) main = legacy.map(function (n) { return typeof n === 'string' ? { name: n } : n; });
     }
     if (main.length) groups.push([type === 'tv' ? 'Created by' : 'Directed by', main]);
     if (type !== 'tv') {
-      var mainIds = main.map(function (c) { return c.id; });
-      var writers = crew.filter(function (c) { return /writ|screenplay|novel|story/i.test(c.job || '') && (c.id == null || mainIds.indexOf(c.id) < 0); }).slice(0, 3);
+      var writers = crew.filter(function (c) { return /writ|screenplay|novel|story/i.test(c.job || ''); }).slice(0, 3);
       if (writers.length) groups.push(['Written by', writers]);
     }
     return groups.map(function (g) { return '<div><span>' + g[0] + '</span>' + names(g[1]) + '</div>'; }).join('');
@@ -676,10 +706,10 @@
 
   function initials(n) { return String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w.charAt(0); }).join('').toUpperCase(); }
 
-  function paintFooter() {
+  function paintFooter(force) {
     if (!alive()) return;
     var box = q('#dFooter'), it = live();
-    if (!box) return;
+    if (!box || (!force && it && S.matchOpen && q('#dMatch'))) return; // a match search is open: leave what's typed there alone
     var imdb = f('imdbId'), tm = tmdbOf(), links = [];
     if (imdb) links.push('<a href="https://www.imdb.com/title/' + esc(encodeURIComponent(imdb)) + '/" target="_blank" rel="noopener">IMDb</a>');
     if (tm != null) links.push('<a href="https://www.themoviedb.org/' + typeOf() + '/' + esc(encodeURIComponent(tm)) + '" target="_blank" rel="noopener">TMDB</a>');
@@ -692,7 +722,7 @@
         '</div>';
       if (S.matchOpen) {
         html += '<section class="box d-match" id="dMatch"><h3><label for="matchInput">Find the right title</label></h3>' +
-          '<input class="input" id="matchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="Search movies & shows" value="' + esc((it.q && it.q.title) || it.title || '') + '">' +
+          '<input class="input" id="matchInput" data-f="matchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="Search movies & shows" value="' + esc((it.q && it.q.title) || it.title || '') + '">' +
           '<div class="d-mres" id="matchRes" aria-live="polite"></div></section>';
       }
     }
@@ -708,31 +738,18 @@
   // ---------- focus preservation across re-renders ----------
   function focusedKey() { var a = document.activeElement; return a && panel && panel.contains(a) ? a.getAttribute('data-f') : null; }
   function restoreFocus(k) {
-    if (!k) return;
+    if (!k || (document.activeElement && document.activeElement !== document.body && document.activeElement !== panel)) return;
     var el = q('[data-f="' + k + '"]');
     if (el && document.activeElement !== el) { try { el.focus({ preventScroll: true }); } catch (e) { } }
   }
 
   // ---------- actions ----------
-  function patch(fields) { var it = live(); if (it) Data.patch(it.id, fields); }
+  function undoTo(id, snap) { return { undo: function () { Data.restore(id, snap); } }; }
 
   function setStatus(st) {
     var it = live();
-    if (!it) {
-      var res = S.result;
-      var added = Data.add(res, st);
-      if (!added) return;
-      S.id = added.id; S.result = null;
-      paintAll();
-      toast('Added to ' + STATUS_LABEL[st], { undo: function () { Data.remove(added.id); } });
-      return;
-    }
-    if (it.status === st) return;
-    var prev = { status: it.status, watchedOn: it.watchedOn || '', startedOn: it.startedOn || '' };
-    var fields = { status: st };
-    if (st === 'watching' && it.type === 'tv' && !it.progress) fields.progress = null;
-    Data.patch(it.id, fields);
-    toast('Moved to ' + STATUS_LABEL[st], { undo: function () { Data.patch(it.id, prev); } });
+    if (it && it.status === st) return;
+    if (it || S.result) UI.addTitle(it || S.result, st, it || null);
   }
 
   function setRating(v, silent) {
@@ -769,68 +786,140 @@
     return 5;
   }
 
+  // ---------- dates ----------
+  // The newest watch is always "last watched"; the rest are the earlier ones.
+  function settle(dates) {
+    var all = dates.filter(function (d, i) { return d && dates.indexOf(d) === i; }).sort().reverse();
+    return { watchedOn: all[0] || '', rewatches: all.slice(1) };
+  }
+  var dateTimer = null, dateBase = null; // dateBase: the dates before the field was touched, so half-typed values leave no trace
+  function dateInput(id) { return q('#' + id); }
+  function touchDate(el) {
+    if (el.id === 'rewatchOn') { if (goodDate(el.value)) S.rwDraft = el.value; return; }
+    var it = live();
+    if (!it) return;
+    if (!dateBase || dateBase.f !== el.id) dateBase = { f: el.id, id: it.id, rewatches: [it.watchedOn].concat(it.rewatches || []).filter(function (d) { return d && d !== S.shownOn; }), seen: [it.watchedOn].concat(it.rewatches || []) };
+    clearTimeout(dateTimer);
+    if (el.matches(':focus-within')) dateTimer = setTimeout(function () { saveDate(el, false); }, 1200);
+    else saveDate(el, true);
+  }
+  function goodDate(v) { return /^\d{4}-\d{2}-\d{2}$/.test(v) && v >= '1900-01-01' && v <= today(); }
+  function saveDate(el, done) {
+    clearTimeout(dateTimer); dateTimer = null;
+    var it = live(), b = dateBase, v = el.value;
+    if (done) dateBase = null;
+    if (!it || !b || b.id !== it.id || it.status !== (b.f === 'startedOn' ? 'watching' : 'watched')) return;
+    var bad = v ? !goodDate(v) : !!(el.validity && el.validity.badInput);
+    if (bad || (!v && !done)) { // half typed: wait. Left like that: put the saved date back.
+      if (done) {
+        el.value = it[b.f] || ''; if (b.f === 'watchedOn') S.shownOn = it.watchedOn;
+        if (v > today()) toast('That date is in the future'); else toast('That date isn\u2019t complete, so it wasn\u2019t saved');
+      }
+      return;
+    }
+    var fields = {};
+    if (b.f === 'startedOn') fields.startedOn = v;
+    else {
+      // emptying the field takes that watch off the list; the next one down becomes the latest
+      var fresh_ = [it.watchedOn].concat(it.rewatches || []).filter(function (d) { return b.seen.indexOf(d) < 0; }); // logged on another device meanwhile
+      b.rewatches = b.rewatches.concat(fresh_); b.seen = b.seen.concat(fresh_, v);
+      fields = settle([v].concat(b.rewatches)); if (done) S.shownOn = v;
+      if (done && v && fields.watchedOn !== v) toast('Saved as an earlier watch. The latest is ' + fmtDate(fields.watchedOn) + '.');
+    }
+    if (Object.keys(fields).some(function (k) { return JSON.stringify(fields[k]) !== JSON.stringify(it[k] || (k === 'rewatches' ? [] : '')); })) Data.patch(it.id, fields);
+  }
+  // save a date still being typed (leaving the page, closing the app)
+  function flushDates() {
+    if (!dateBase || !S) return;
+    var el = dateInput(dateBase.f);
+    if (el) saveDate(el, true); else dateBase = null;
+  }
+  function setToday(field) {
+    var it = live();
+    if (!it) return;
+    dateBase = null; clearTimeout(dateTimer);
+    if (field === 'startedOn') { Data.patch(it.id, { startedOn: today() }); return; }
+    if (it.watchedOn === today()) return;
+    var snap = Data.snapshot(it.id), had = (it.rewatches || []).indexOf(today()) >= 0;
+    Data.patch(it.id, had ? settle(it.rewatches) : { watchedOn: today() });
+    if (snap.watchedOn) toast('Date changed to today', undoTo(it.id, snap));
+  }
   function logRewatch() {
     var it = live(), inp = q('#rewatchOn');
     if (!it) return;
-    var d = (inp && inp.value) || today();
-    var rw = (it.rewatches || []).slice();
-    var fields = {};
-    if (!it.watchedOn) fields.watchedOn = d;
-    else if (d > it.watchedOn) { rw.push(it.watchedOn); fields.watchedOn = d; }
-    else rw.push(d);
-    fields.rewatches = rw;
-    var prev = { watchedOn: it.watchedOn || '', rewatches: (it.rewatches || []).slice() };
-    Data.patch(it.id, fields);
-    toast('Rewatch logged \u00b7 ' + fmtDate(d), { undo: function () { Data.patch(it.id, prev); } });
+    var d = (inp && inp.value) || '';
+    if (!goodDate(d)) { toast(d > today() ? 'That date is in the future' : 'Pick a full date first'); return; }
+    if (d === it.watchedOn || (it.rewatches || []).indexOf(d) >= 0) { toast('Already logged for ' + fmtDate(d)); return; }
+    var snap = Data.snapshot(it.id);
+    S.rwDraft = '';
+    Data.patch(it.id, settle([it.watchedOn, d].concat(it.rewatches || [])));
+    toast('Rewatch logged \u00b7 ' + fmtDate(d), undoTo(it.id, snap));
   }
   function rmRewatch(d) {
     var it = live();
-    if (!it) return;
-    var rw = (it.rewatches || []).slice(), i = rw.indexOf(d);
-    if (i < 0) return;
-    rw.splice(i, 1);
-    var prev = (it.rewatches || []).slice();
-    Data.patch(it.id, { rewatches: rw });
-    toast('Rewatch removed', { undo: function () { Data.patch(it.id, { rewatches: prev }); } });
+    if (!it || Data.watchDates(it).indexOf(d) < 0) return;
+    var snap = Data.snapshot(it.id);
+    Data.patch(it.id, settle(Data.watchDates(it).filter(function (x) { return x !== d; })));
+    toast('Removed the watch on ' + fmtDate(d), undoTo(it.id, snap));
   }
 
-  function step(act) {
+  // ---------- episodes ----------
+  function change(fields, msg) {
     var it = live();
     if (!it) return;
-    var p = it.progress ? { s: it.progress.s, e: it.progress.e } : { s: 1, e: 0 };
-    var se = seasonEps(), seasons = se.length || f('seasons') || 0;
-    if (act === 's+') { if (!seasons || p.s < seasons) { p.s++; p.e = 0; } }
-    else if (act === 's-') { if (p.s > 1) { p.s--; p.e = se[p.s - 1] || p.e; } }
-    else if (act === 'e+') { var max = se[p.s - 1]; if (!max || p.e < max) p.e++; else { var nx = nextEp(p); if (nx) p = nx; } }
-    else if (act === 'e-') { if (p.e > 0) p.e--; else if (p.s > 1) { p.s--; p.e = se[p.s - 1] || 1; } }
-    Data.patch(it.id, { progress: (p.e === 0 && p.s === 1) ? null : p });
+    var snap = Data.snapshot(it.id);
+    Data.patch(it.id, fields);
+    if (msg) toast(msg, undoTo(it.id, snap));
+  }
+  function pickEpisode() {
+    var it = live(), s = +q('#progS').value, e = +q('#progE').value;
+    if (!it) return;
+    var was = it.progress || { s: 1, e: 0 };
+    if (s !== was.s) e = 0; // another season: start at its beginning, then pick the episode
+    if (s === was.s && e === was.e) return;
+    change({ progress: s === 1 && !e ? null : { s: s, e: e } }, e ? 'Now at S' + s + ' E' + e : 'Now at the start of season ' + s);
   }
   function markNext() {
+    var it = live(), nx = it && Data.tv(it).next;
+    if (!nx) return;
+    UI.plusAt = Date.now();
+    var snap = Data.snapshot(it.id), after = Data.tv(Data.patch(it.id, { progress: nx }));
+    toast('S' + nx.s + ' E' + nx.e + ' watched' + (after.caughtUp ? (after.canFinish && it.ended ? '. That was the last one!' : '. You\u2019re caught up.') : ''), undoTo(it.id, snap));
+  }
+  function startOver() {
     var it = live();
     if (!it) return;
-    var nx = nextEp(it.progress);
-    if (!nx) return;
-    var prev = it.progress;
-    Data.patch(it.id, { progress: nx });
-    var after = nextEp(nx);
-    toast('S' + nx.s + ' E' + nx.e + ' watched' + (after ? '' : ' \u2014 that\u2019s the finale!'), { undo: function () { Data.patch(it.id, { progress: prev }); } });
+    var snap = Data.snapshot(it.id);
+    Data.startOver(it.id);
+    toast('Starting over from the first episode', undoTo(it.id, snap));
   }
 
-  // notes
-  function scheduleNotes() {
+  // ---------- notes ----------
+  function noteText(it) { return String(it.notes || '').replace(/\r\n?/g, '\n'); }
+  function scheduleNotes(ms) {
     clearTimeout(notesTimer);
-    notesTimer = setTimeout(flushNotes, 600);
+    notesTimer = setTimeout(flushNotes, ms || 600);
+  }
+  // Both devices wrote something: keep both texts.
+  function mergeNotes(base, mine, theirs) {
+    if (theirs === base || mine.indexOf(theirs) >= 0) return mine;
+    if (theirs.indexOf(mine) >= 0) return theirs;
+    if (base && mine.indexOf(base) === 0 && theirs.indexOf(base) === 0) return theirs + '\n' + mine.slice(base.length).trim();
+    return theirs.trim() ? theirs + '\n\n' + mine : mine;
   }
   function flushNotes() {
-    if (notesTimer == null) return;
     clearTimeout(notesTimer); notesTimer = null;
-    var ta = q('#notes'), it = live();
-    if (!ta || !it) return;
-    if ((it.notes || '') !== ta.value) {
-      Data.patch(it.id, { notes: ta.value });
-      var tag = q('#savedTag');
-      if (tag) { tag.classList.add('on'); clearTimeout(tag._t); tag._t = setTimeout(function () { tag.classList.remove('on'); }, 1600); }
-    }
+    var ta = q('#notes'), it = S && S.id ? Data.get(S.id) : null;
+    if (!ta || !it || ta.value === S.notesBase) return;
+    var text = mergeNotes(S.notesBase, ta.value, noteText(it));
+    if (ta.value !== text) ta.value = text;
+    S.notesBase = text;
+    if (it.deleted) { // removed on another device while a note was being written here
+      Data.patch(it.id, { deleted: false, notes: text });
+      toast('This title was removed on another device. It\u2019s back, with your note.');
+    } else Data.patch(it.id, { notes: text });
+    var tag = q('#savedTag');
+    if (tag) { tag.classList.add('on'); clearTimeout(tag._t); tag._t = setTimeout(function () { tag.classList.remove('on'); }, 1600); }
   }
 
   // match search
@@ -844,21 +933,22 @@
     out.innerHTML = '<p class="d-sub">Searching\u2026</p>';
     Promise.resolve().then(function () { return Data.search(term); }).then(function (res) {
       if (seq !== matchSeq || !alive()) return;
-      S.matchRes = res || [];
+      if (res && res.error && !res.length) throw new Error(res.error);
+      S.matchRes = (res || []).filter(function (r) { return r.type !== 'person'; });
       out.innerHTML = S.matchRes.length ? S.matchRes.slice(0, 12).map(function (r, i) {
         var p = img(r.poster, 'w92');
         return '<button type="button" class="d-mopt" data-act="pick" data-i="' + i + '">' +
           (p ? '<img src="' + esc(p) + '" alt="" loading="lazy">' : '<span class="d-mph"></span>') +
           '<span><b>' + esc(r.title) + '</b><small>' + (r.year ? esc(r.year) + ' \u00b7 ' : '') + (r.type === 'tv' ? 'TV' : 'Movie') + '</small></span></button>';
       }).join('') : '<p class="d-sub">No results.</p>';
-    }, function () {
+    }).catch(function () {
       if (seq !== matchSeq || !alive()) return;
-      out.innerHTML = '<p class="d-sub">Search failed \u2014 check your connection.</p>';
+      out.innerHTML = '<p class="d-sub">Search isn\u2019t working right now. Check your connection and try again.</p>';
     });
   }
   function openMatch() {
     S.matchOpen = true;
-    paintFooter();
+    paintFooter(true);
     var inp = q('#matchInput');
     if (inp) {
       q('#dMatch').scrollIntoView({ block: 'center', behavior: reduced() ? 'auto' : 'smooth' });
@@ -869,20 +959,34 @@
   function pickMatch(i) {
     var r = S.matchRes && S.matchRes[i], it = live();
     if (!r || !it) return;
-    var dup = Data.findByTmdb ? Data.findByTmdb(r.type, r.tmdbId) : null;
-    if (dup && !dup.deleted && dup.id !== it.id) toast('Heads up: "' + r.title + '" is already in your library');
-    Data.rematch(it.id, r);
-    S.matchOpen = false; S.details = null; S.scores = null; S.scoresFor = null; S.trailerOn = false; S.token = {};
+    var dup = Data.findByTmdb(r.type, r.tmdbId), id = it.id;
+    if (dup && dup.id !== id) {
+      toast('\u201c' + dup.title + '\u201d is already in your library', { action: { label: 'Open it', run: function () { if (alive()) goRec(dup.id); else open(dup.id); } } });
+      return;
+    }
+    if (dup) { Data.patch(id, { match: 'ok' }, { exact: true }); S.matchOpen = false; paintFooter(true); toast('Already matched to ' + r.title); return; }
+    flushDates(); flushNotes();
+    var snap = Data.snapshot(id, true);
+    Data.rematch(id, r);
+    fresh();
+    toast('Matched to ' + r.title + (r.year ? ' (' + r.year + ')' : ''), { undo: function () {
+      Data.restore(id, snap);
+      if (alive() && S.id === id) fresh();
+    } });
+  }
+  // the page now shows another title: draw it again from scratch
+  function fresh() {
+    Object.assign(S, { matchOpen: false, details: null, scores: null, scoresFor: null, sState: 'idle', trailerOn: false, token: {} });
     render();
+    panel.scrollTop = 0;
     loadDetails();
-    toast('Matched to ' + r.title + (r.year ? ' (' + r.year + ')' : ''));
   }
 
   function remove() {
     var it = live();
     if (!it) return;
     var id = it.id, title = it.title;
-    flushNotes();
+    flushDates(); flushNotes();
     Data.remove(id);
     close();
     toast('Removed \u201c' + title + '\u201d', { undo: function () { Data.undelete(id); } });
@@ -897,7 +1001,7 @@
     if (listening) return;
     listening = true;
 
-    Data.on && Data.on('change', function () {
+    Data.on && Data.on('change', function (ev) {
       if (!alive() || dragging) return;
       if (!S.id && S.result) {
         var ex = Data.findByTmdb && Data.findByTmdb(S.result.type, S.result.tmdbId);
@@ -906,11 +1010,12 @@
       if (S.id) {
         var it = Data.get(S.id);
         if (!it || it.deleted) {
-          // removed elsewhere (or undo of an add) — fall back to a result view if possible
-          if (it && it.tmdbId != null) {
-            S.result = { key: it.type + '-' + it.tmdbId, tmdbId: it.tmdbId, type: it.type, title: it.title, year: it.year, poster: it.poster, backdrop: it.backdrop, overview: it.overview };
-            S.id = null;
-          } else { close(); return; }
+          // removed elsewhere (or undo of an add)
+          var ta = q('#notes');
+          if (ev && ev.sync && it && it.deleted && ta && ta.value !== S.notesBase) { flushNotes(); return; }
+          // fall back to a result view if possible
+          if (it && it.tmdbId != null) { S.result = asResult(it); S.id = null; }
+          else { UI.closeSheet(); return; }
         }
       }
       paintAll();
@@ -924,10 +1029,12 @@
       if (!alive()) return;
       if (e.key === 'Escape') {
         var inp = q('#matchInput');
-        if (inp && document.activeElement === inp) { e.preventDefault(); e.stopPropagation(); S.matchOpen = false; paintFooter(); var b = q('[data-f="match"]'); if (b) b.focus(); return; }
+        if (inp && document.activeElement === inp) { e.preventDefault(); e.stopPropagation(); S.matchOpen = false; paintFooter(true); var b = q('[data-f="match"]'); if (b) b.focus(); return; }
         if (!e.defaultPrevented) { e.preventDefault(); close(); }
+      } else if (e.key === 'Enter' && e.target.type === 'date' && panel.contains(e.target)) {
+        if (e.target.id === 'rewatchOn') logRewatch(); else flushDates(); e.target.blur();
       } else if (e.key === 'ArrowLeft' && e.altKey && hist.length && !isTyping(e.target)) {
-        e.preventDefault(); goBack();
+        e.preventDefault(); e.stopImmediatePropagation(); goBack();
       }
     }, true);
 
@@ -940,30 +1047,36 @@
         if (r) { e.preventDefault(); e.stopImmediatePropagation(); goRec(r); }
         return;
       }
+      // Safari keeps the cursor in a date field when a button is tapped: finish that field first
+      if (editingDate()) document.activeElement.blur();
+      flushDates();
       var st = t.getAttribute('data-status');
       if (st) { setStatus(st); return; }
       var act = t.getAttribute('data-act');
       switch (act) {
         case 'close': close(); break;
         case 'person': goPerson(t.getAttribute('data-pid')); break;
-        case 'dismissAlert': dismissAlert(t.getAttribute('data-k')); break;
+        case 'dismissAlert': Data.dismissAlert(t.getAttribute('data-k')); paintNotice(); break;
         case 'progToggle': S.progOpen = !S.progOpen; paintMine(); break;
         case 'back': goBack(); break;
         case 'fav': var it = live(); if (it) { Data.patch(it.id, { favorite: !it.favorite }); toast(it.favorite ? 'Removed from favorites' : 'Added to favorites \u2665'); } break;
         case 'clear': setRating(null); break;
-        case 'today': patch({ watchedOn: today() }); break;
-        case 'todayStart': patch({ startedOn: today() }); break;
+        case 'today': setToday('watchedOn'); break;
+        case 'todayStart': setToday('startedOn'); break;
         case 'rewatch': logRewatch(); break;
         case 'rmrewatch': rmRewatch(t.getAttribute('data-date')); break;
-        case 's+': case 's-': case 'e+': case 'e-': step(act); break;
+        case 'startover': startOver(); break;
+        case 'stop': change({ stopped: true }, 'Stopped. It keeps your place if you pick it up again.'); break;
+        case 'resume': change({ stopped: false }, 'Watching again'); break;
+        case 'matchok': var mi = live(); if (mi) Data.patch(mi.id, { match: 'ok' }, { exact: true }); break;
         case 'nextep': markNext(); break;
-        case 'finish': setStatus('watched'); break;
+        case 'finish': if (Date.now() - (UI.plusAt || 0) > 600) setStatus('watched'); break; // not the second half of a double tap on +1
         case 'trailer':
           S.trailerOn = true; paintAsync();
-          var fr = q('.tr-frame iframe'); if (fr) { try { fr.focus(); } catch (er) { } }
+          try { panel.focus({ preventScroll: true }); } catch (er) { } // focus inside the player would swallow Escape
           break;
-        case 'retry': S.token = {}; loadDetails(); break;
-        case 'match': if (S.matchOpen && t.getAttribute('data-f') === 'match') { S.matchOpen = false; paintFooter(); } else openMatch(); break;
+        case 'retry': retry(); break;
+        case 'match': if (S.matchOpen && t.getAttribute('data-f') === 'match') { S.matchOpen = false; paintFooter(true); restoreFocus('match'); } else openMatch(); break;
         case 'pick': pickMatch(+t.getAttribute('data-i')); break;
         case 'remove': remove(); break;
       }
@@ -976,26 +1089,52 @@
     });
     document.addEventListener('change', function (e) {
       if (!alive() || !panel.contains(e.target)) return;
-      var id = e.target.id;
-      if (id === 'watchedOn') patch({ watchedOn: e.target.value || '' });
-      else if (id === 'startedOn') patch({ startedOn: e.target.value || '' });
+      if (e.target.type === 'date') touchDate(e.target);
+      else if (e.target.id === 'progS' || e.target.id === 'progE') pickEpisode();
     });
     document.addEventListener('focusout', function (e) {
-      if (alive() && e.target && e.target.id === 'notes') flushNotes();
+      if (!alive() || !panel.contains(e.target)) return;
+      // A little later: saving redraws the page, and the tap that moved the focus away must still find its button.
+      if (e.target.id === 'notes') { if (e.target.value !== S.notesBase) scheduleNotes(250); }
+      else if (e.target.type === 'date') {
+        clearTimeout(dateTimer);
+        var el = e.target;
+        dateTimer = setTimeout(function () {
+          if (!alive()) return;
+          if (!dateBase && el.isConnected && el.validity && el.validity.badInput) { // half typed into an empty field: no change event for that
+            el.value = el.defaultValue;
+            toast('That date isn\u2019t complete, so it wasn\u2019t saved');
+          }
+          flushDates(); if (S.mineStale) paintMine();
+        }, 250);
+      }
     });
-    window.addEventListener('pagehide', flushNotes);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) flushNotes(); });
+    // broken cast photo: show the initials
+    document.addEventListener('error', function (e) {
+      var im = e.target;
+      if (!im || im.tagName !== 'IMG' || !im.dataset.ini) return;
+      var sp = document.createElement('span');
+      sp.className = 'ci'; sp.textContent = im.dataset.ini;
+      im.replaceWith(sp);
+    }, true);
+    window.addEventListener('online', function () { if (alive() && (S.dState === 'offline' || S.dState === 'error')) retry(); });
+    window.addEventListener('pagehide', function () { if (alive()) { flushDates(); flushNotes(); } });
+    document.addEventListener('visibilitychange', function () {
+      if (!alive()) return;
+      if (document.hidden) { flushDates(); flushNotes(); return; }
+      if (S.day !== today()) { S.day = today(); paintHead(); paintMine(); }
+      if (S.dState === 'ok' && Date.now() - S.loadedAt > FRESH) loadDetails(true);
+    });
 
     // half-star rating: pointer
     document.addEventListener('pointerdown', function (e) {
       if (!alive()) return;
       var stars = e.target.closest && e.target.closest('.stars');
       if (!stars || !panel.contains(stars) || e.button > 0) return;
-      e.preventDefault();
+      e.preventDefault(); // also keeps the keyboard on the page: arrow keys go on scrolling, not rating
       dragging = true;
       stars._pid = e.pointerId;
       try { stars.setPointerCapture(e.pointerId); } catch (er) { }
-      stars.focus({ preventScroll: true });
       stars.classList.add('drag');
       stars._v = valueAt(stars, e.clientX);
       showRating(stars._v);
@@ -1037,7 +1176,7 @@
 
     // half-star rating: keyboard
     document.addEventListener('keydown', function (e) {
-      if (!alive()) return;
+      if (!alive() || e.ctrlKey || e.metaKey || e.altKey) return;
       var stars = e.target.closest && e.target.closest('.stars');
       if (!stars || !panel.contains(stars)) return;
       var it = live();
@@ -1064,7 +1203,7 @@
   function isTyping(el) { return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable); }
 
   window.Detail = {
-    open: function (idOrResult, opts) { open(idOrResult, opts && opts.nav ? { nav: true, scrollTop: opts.scrollTop } : undefined); },
+    open: function (idOrResult, opts) { open(idOrResult, opts); },
     // shared sheet history, used by person.js
     host: host,
     pushHistory: pushHist,

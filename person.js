@@ -49,8 +49,9 @@
     return it && !it.deleted ? it : null;
   }
   function keyOf(r) { return r.key || (r.type + '-' + r.tmdbId); }
-  function isActing(c) { return !!c.character || /^(cast|acting|actor|actress)$/i.test(c.role || c.department || '') || (!c.job && !!c.role && !/direct|writ|produc|creat|compos/i.test(c.role)); }
-  function isDirecting(c) { return /direct/i.test(c.job || '') || /^director/i.test(c.role || '') || /^directing$/i.test(c.department || ''); }
+  function isActing(c) { return !!c.character || (c.departments || []).indexOf('Acting') >= 0; }
+  // exactly "Director": not Art Direction, Casting Director or Director of Photography
+  function isDirecting(c) { return String(c.job || '').split(/,\s*/).indexOf('Director') >= 0; }
   function roleText(c) {
     var r = c.role || c.character || c.job || '';
     if (c.character && c.job && !c.role) r = c.character + ' \u00b7 ' + c.job;
@@ -65,7 +66,7 @@
     if (/^\d+$/.test(String(id))) id = Number(id);
     var reuse = !!opts.nav;
     P = null;
-    if (window.Detail && typeof Detail.host === 'function') panel = Detail.host('person', reuse);
+    if (window.Detail && typeof Detail.host === 'function') panel = Detail.host('person', reuse, opts.onBack);
     else panel = UI.openSheet('<div class="dwrap"></div>', { className: 'person', onClose: detach });
     if (!panel) return;
     var v = opts.view || {};
@@ -97,7 +98,7 @@
 
   function depth() { return window.Detail && Detail.depth ? Detail.depth() : 0; }
   function back() { if (window.Detail && Detail.back && depth()) Detail.back(); }
-  function close() { if (window.UI && UI.closeSheet) UI.closeSheet(); }
+  function close() { UI.leaveSheet(); }
   function detach() { P = null; panel = null; }
 
   function openTitle(r) {
@@ -113,8 +114,8 @@
     var wrap = q('.dwrap') || panel;
     var d = P.data, st = P.state;
     var html =
-      '<button class="close" type="button" aria-label="Close" data-pact="close">' + ICON.close + '</button>' +
-      (depth() ? '<button class="close back" type="button" aria-label="Back" data-pact="back">' + ICON.back + '</button>' : '');
+      '<div class="sbar"><button class="close" type="button" aria-label="Close" data-pact="close">' + ICON.close + '</button>' +
+      (depth() ? '<button class="close back" type="button" aria-label="Back" data-pact="back">' + ICON.back + '</button>' : '') + '</div>';
 
     var photo = d && img(d.profile, 'h632');
     html += '<div class="p-hero' + (photo ? '' : ' noart') + '">' + (photo ? '<div class="p-hero-img" style="background-image:url(&quot;' + esc(photo) + '&quot;)"></div>' : '') + '</div>';
@@ -127,7 +128,7 @@
         html += '<section class="box"><div class="skeleton sk-line"></div><div class="skeleton sk-line"></div><div class="skeleton sk-line short"></div></section>' +
           '<div class="p-grid">' + new Array(7).join('<div class="card"><div class="poster skeleton"></div></div>') + '</div>';
       } else {
-        var msg = st === 'nokey' ? 'Add a free TMDB key in Settings to see cast & crew.' : (st === 'offline' ? 'You\u2019re offline \u2014 try again when you\u2019re back.' : 'Couldn\u2019t load this person.');
+        var msg = st === 'nokey' ? 'Add a free TMDB key in Settings to see cast & crew.' : (st === 'offline' ? 'You\u2019re offline. Try again when you\u2019re back.' : 'Couldn\u2019t load this person.');
         html += '<p class="d-sub p-degrade">' + ICON.info + '<span>' + msg + '</span>' + (st === 'nokey' ? '' : '<button type="button" class="link" data-pact="retry">Retry</button>') + '</p>';
       }
       wrap.innerHTML = html + '</div>';
@@ -151,7 +152,7 @@
     links.push('<a class="p-link" href="https://www.themoviedb.org/person/' + esc(encodeURIComponent(d.id != null ? d.id : P.id)) + '" target="_blank" rel="noopener"><b class="tm">TMDB</b></a>');
 
     html += '<div class="p-head"><div class="p-photo">' +
-      (photo ? '<img src="' + esc(img(d.profile, 'w342')) + '" alt="" loading="lazy">' : '<span class="p-ini">' + esc(initials(d.name)) + '</span>') +
+      (photo ? '<img src="' + esc(img(d.profile, 'w342')) + '" alt="" data-ini="' + esc(initials(d.name)) + '">' : '<span class="p-ini">' + esc(initials(d.name)) + '</span>') +
       '</div><div class="p-titles">' +
       (d.knownFor ? '<span class="p-dept">' + esc(d.knownFor) + '</span>' : '') +
       '<h2>' + esc(d.name || 'Unknown') + '</h2>' +
@@ -184,11 +185,11 @@
       return ((b.it.rating || 0) - (a.it.rating || 0)) || (a.i - b.i);
     });
     if (seen.length) {
-      html += '<section class="p-sec p-seenwrap"><div class="p-sechead"><h3 class="d-h">' + ICON.eye + 'You\u2019ve seen ' + seen.length + ' of their title' + (seen.length === 1 ? '' : 's') + '</h3>' +
+      html += '<section class="p-sec p-seenwrap"><div class="p-sechead"><h3 class="d-h">' + ICON.eye + 'You\u2019ve seen ' + seen.length + ' of their titles</h3>' +
         (listed ? '<span class="p-sub">+' + listed + ' on your watchlist</span>' : '') + '</div>' +
         '<div class="p-seen" id="pSeen">' + seen.map(function (o) { return cardHTML(o.c); }).join('') + '</div></section>';
     } else if (listed) {
-      html += '<p class="p-none">' + listed + ' of their titles ' + (listed === 1 ? 'is' : 'are') + ' on your watchlist \u2014 none watched yet.</p>';
+      html += '<p class="p-none">' + listed + ' of their titles ' + (listed === 1 ? 'is' : 'are') + ' on your watchlist. None watched yet.</p>';
     }
     P.seen = seen.map(function (o) { return o.c; });
 
@@ -215,6 +216,7 @@
       });
     }
     P.list = list;
+    P.sig = seenSig();
     var shown = P.showAll ? list : list.slice(0, PAGE);
 
     if (credits.length) {
@@ -236,8 +238,26 @@
     }
 
     html += '<p class="p-attr">Data from TMDB</p></div>';
+    var row = q('#pSeen'), x = row ? row.scrollLeft : 0;
     wrap.innerHTML = html;
     decorate();
+    if (x && q('#pSeen')) q('#pSeen').scrollLeft = x;
+    // "Read more" only when something is actually cut off
+    var bt = q('.p-bio.clamped .p-biotext');
+    if (bt && bt.scrollHeight <= bt.clientHeight + 2) { bt.parentNode.classList.remove('clamped'); q('.p-more').remove(); }
+  }
+  // A change in the library: the badges, and the "seen" row if it no longer matches. The rest of the page stays as it is.
+  function seenSig() { return (P.data.credits || []).map(function (c) { var it = libItem(c); return it ? it.id + it.status + it.rating : ''; }).join(); }
+  function refresh() {
+    var sig = seenSig();
+    if (sig === P.sig) return;
+    var a = document.activeElement, card = a && panel.contains(a) && a.closest('.p-card'), box = card && card.parentNode.id, key = card && card.getAttribute('data-key');
+    var top = panel.scrollTop, grid = q('#pGrid'), y = grid && grid.getBoundingClientRect().top;
+    render();
+    panel.scrollTop = top;
+    grid = q('#pGrid');
+    if (grid && y != null && top > 400) panel.scrollTop += grid.getBoundingClientRect().top - y; // the row above may have appeared or gone
+    if (key) { var again = q('#' + box + ' [data-key="' + CSS.escape(key) + '"]'); if (again) again.focus({ preventScroll: true }); }
   }
 
   function cardHTML(c) {
@@ -288,7 +308,8 @@
   function listen() {
     if (listening) return;
     listening = true;
-    if (Data.on) Data.on('change', function () { if (alive() && P.data) render(); });
+    if (Data.on) Data.on('change', function () { if (alive() && P.data) refresh(); });
+    window.addEventListener('online', function () { if (alive() && (P.state === 'offline' || P.state === 'error')) { P.token = {}; P.state = 'loading'; render(); load(); } });
 
     document.addEventListener('click', function (e) {
       if (!alive() || !panel.contains(e.target)) return;
@@ -306,21 +327,21 @@
         case 'close': close(); break;
         case 'back': back(); break;
         case 'retry': P.token = {}; P.state = 'loading'; render(); load(); break;
-        case 'bio': P.bioOpen = !P.bioOpen; render(); break;
+        case 'bio': P.bioOpen = !P.bioOpen; render(); refocus('bio'); break;
         case 'filter': if (P.filter !== v) { P.filter = v; P.showAll = false; render(); refocus('filter', v); } break;
         case 'sort': if (P.sort !== v) { P.sort = v; render(); refocus('sort', v); } break;
-        case 'all': P.showAll = true; render(); break;
+        case 'all': P.showAll = true; render(); var nx = q('#pGrid').children[PAGE]; if (nx) nx.focus({ preventScroll: true }); break;
       }
     }, true);
 
     document.addEventListener('keydown', function (e) {
       if (!alive()) return;
       if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); close(); }
-      else if (e.key === 'ArrowLeft' && e.altKey && depth()) { e.preventDefault(); back(); }
+      else if (e.key === 'ArrowLeft' && e.altKey && depth()) { e.preventDefault(); e.stopImmediatePropagation(); back(); }
     }, true);
   }
   function refocus(act, v) {
-    var b = q('[data-pact="' + act + '"][data-v="' + v + '"]');
+    var b = q('[data-pact="' + act + '"]' + (v ? '[data-v="' + v + '"]' : ''));
     if (b) { try { b.focus({ preventScroll: true }); } catch (e) { } }
   }
 

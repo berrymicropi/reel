@@ -7,7 +7,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const vm = require('vm');
 
-const APP_DIR = process.env.APP_DIR || '/home/user/media-tracker';
+const APP_DIR = process.env.APP_DIR || path.join(__dirname, '..');
 
 // ---------------------------------------------------------------------------
 // Seed loading
@@ -124,6 +124,7 @@ function buildCatalog() {
   const silo = entries.find(e => e.title === 'Silo' && e.type === 'tv' && !e.decoy);
   if (arrival && silo) silo.id = arrival.id;
 
+  if (process.env.QA_EDGE === '1') { try { require('./edge')(make); } catch (e) { console.error('edge', e); } }
   const byKey = new Map(entries.map(e => [e.type + ':' + e.id, e]));
   // expected.bySeedIndex[i] = catalog entry for window.SEED[i] (item id 'seed-<i>')
   expected.bySeedIndex = [];
@@ -150,6 +151,7 @@ function summary(e, withMediaType) {
   if (e.type === 'tv') Object.assign(base, { name: e.title, original_name: e.title, first_air_date: dateOf(e), origin_country: ['US'] });
   else Object.assign(base, { title: e.title, original_title: e.title, release_date: dateOf(e), video: false });
   if (withMediaType) base.media_type = e.type;
+  if (e.rawSummary) Object.assign(base, e.rawSummary);
   return base;
 }
 
@@ -215,6 +217,15 @@ function personFor(id) {
   };
 }
 
+function searchPeople(q) {
+  q = norm(q);
+  if (q.length < 3) return [];
+  const ids = [...Array(50).keys()].map(i => 900 + i).concat([...Array(40).keys()].map(i => 1000 + i));
+  return ids.map(personFor).filter(p => norm(p.name).startsWith(q)).slice(0, 5).map(p => ({ id: p.id, media_type: 'person', name: p.name, original_name: p.name,
+    profile_path: p.profile_path, known_for_department: p.known_for_department, popularity: p.popularity, adult: false,
+    known_for: p.combined_credits.cast.concat(p.combined_credits.crew).slice(0, 3) }));
+}
+
 function details(e, append) {
   const d = summary(e, false);
   delete d.genre_ids;
@@ -227,9 +238,12 @@ function details(e, append) {
       number_of_seasons: e.seasons, number_of_episodes: e.seasons * 8, episode_run_time: [50], in_production: true,
       last_air_date: `${e.year + e.seasons - 1}-06-01`, created_by: [{ id: creatorId(e), name: 'Showrunner ' + (e.id % 97) }],
       networks: [{ id: 213, name: 'Netflix', logo_path: '/net213.png' }],
+      last_episode_to_air: e.next_episode_to_air
+        ? { air_date: '2026-01-01', season_number: e.next_episode_to_air.season_number, episode_number: e.next_episode_to_air.episode_number - 1 || 1, runtime: 50 }
+        : { air_date: '2026-01-01', season_number: e.seasons, episode_number: 8, runtime: 50 },
       seasons: Array.from({ length: e.seasons }, (_, i) => ({
         id: e.id * 10 + i + 1, season_number: i + 1, episode_count: 8, name: `Season ${i + 1}`,
-        air_date: `${e.year + i}-03-01`, poster_path: `/s${e.id}_${i + 1}.jpg`, overview: '',
+        air_date: `${Math.min(e.year + i, 2025)}-03-01`, poster_path: `/s${e.id}_${i + 1}.jpg`, overview: '',
       })),
       next_episode_to_air: e.next_episode_to_air || null,
     });
@@ -255,7 +269,15 @@ function details(e, append) {
     keywords: () => ({ id: e.id, keywords: [], results: [] }),
     images: () => ({ id: e.id, backdrops: [], posters: [], logos: [] }),
   };
+  if (e.raw) Object.assign(d, e.raw);
+  if (e.rawSubs) for (const k of Object.keys(e.rawSubs)) subs[k] = () => e.rawSubs[k];
   for (const a of append) if (subs[a]) d[a] = subs[a]();
+  // whole seasons: every episode has its length; as on the real thing
+  for (const a of append) {
+    const m = /^season\/(\d+)$/.exec(a), s = m && (d.seasons || []).find(x => x.season_number === +m[1]);
+    const len = (d.last_episode_to_air && d.last_episode_to_air.runtime) || (d.episode_run_time || [])[0];
+    if (s && s.episode_count && len) d[a] = { season_number: s.season_number, episodes: Array.from({ length: s.episode_count }, (_, i) => ({ episode_number: i + 1, runtime: len, air_date: s.air_date })) };
+  }
   return { d, subs };
 }
 
@@ -442,7 +464,8 @@ function installMocks(target, opts = {}) {
       const all = search(m[1], u.searchParams.get('query') || '', u.searchParams);
       const page = parseInt(u.searchParams.get('page') || '1', 10);
       const slice = all.slice((page - 1) * 20, page * 20);
-      return json(route, 200, { page, results: slice.map(e => summary(e, m[1] === 'multi')), total_pages: Math.max(1, Math.ceil(all.length / 20)), total_results: all.length });
+      const people = m[1] === 'multi' && page === 1 ? searchPeople(u.searchParams.get('query') || '') : []; // the real one mixes people in
+      return json(route, 200, { page, results: people.concat(slice.map(e => summary(e, m[1] === 'multi'))), total_pages: Math.max(1, Math.ceil(all.length / 20)), total_results: all.length });
     }
     if ((m = p.match(/^\/(movie|tv)\/(\d+)(?:\/(.+))?$/))) {
       const [, type, idStr, sub] = m;

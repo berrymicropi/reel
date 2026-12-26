@@ -7,7 +7,7 @@ const path = require('path');
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || '/opt/node22/lib/node_modules/playwright');
 const { installMocks, createGistStore, createRepoStore, CATALOG, SEED, PROVIDERS, personFor } = require('./mocks');
 
-const APP_DIR = process.env.APP_DIR || '/home/user/media-tracker';
+const APP_DIR = process.env.APP_DIR || path.join(__dirname, '..');
 const PORT = parseInt(process.env.PORT || '5191', 10);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const TMDB_KEY = 'test-tmdb-key-0123456789abcdef';
@@ -47,9 +47,11 @@ async function newPage(opts = {}) {
   const mocks = installMocks(ctx, { gistStore: opts.gistStore, repoStore: opts.repoStore });
   await mocks.ready;
   // Deploy-time config.js (what the owner's build fills in); default = the shipped placeholder file.
-  if (opts.config) {
+  // (The shipped config.js has real keys built in, so it is always replaced here.)
+  {
+    const config = opts.config || { tmdbKey: '', omdbKey: '', region: 'US', sync: { provider: 'github-repo', owner: '', repo: '', path: 'reel-library.json', branch: 'main', token: '' } };
     await ctx.route(ORIGIN + '/config.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8',
-      body: 'window.REEL_CONFIG = ' + JSON.stringify(opts.config) + ';' }));
+      body: 'window.REEL_CONFIG = ' + JSON.stringify(config) + ';' }));
   }
   const page = await ctx.newPage();
   page._errors = [];
@@ -145,7 +147,7 @@ const counts = (page) => page.evaluate(() => {
       await waitFor(() => page.evaluate(() => Data.items().every(i => i.detailsAt)), 60000, 'enrich');
       const st = await page.evaluate(() => {
         const l = Data.items();
-        return { tvSeasons: l.filter(i => i.type === 'tv').every(i => i.seasons > 0 && i.epRuntime > 0 && i.seasonEps.length === i.seasons),
+        return { tvSeasons: l.filter(i => i.type === 'tv').every(i => i.seasons > 0 && i.epRuntime === 50 && i.rtFor === i.airedSeasons && i.seasonEps.length === i.seasons),
           mvRuntime: l.filter(i => i.type === 'movie').every(i => i.runtime > 0), imdb: l.every(i => /^tt/.test(i.imdbId)) };
       });
       ok(st.tvSeasons && st.mvRuntime && st.imdb, 'background details filled runtime/seasons/imdbId ' + JSON.stringify(st));
@@ -367,7 +369,8 @@ const counts = (page) => page.evaluate(() => {
       const n = await F.page.evaluate((t) => Data.importJSON(t), JSON.stringify(data));
       const fc = await F.page.evaluate(() => { const c = Data.items().filter(i => i.title === 'Cure'); return { n: Data.items().length, c: c.length, r: c[0].rating, notes: c[0].notes, tm: c[0].tmdbId }; });
       const lcount = await L.page.evaluate(() => Data.items().length);
-      ok(n === Object.keys(data.items).length && fc.n === lcount && fc.c === 1 && fc.r === 4.5 && fc.notes === 'imported' && fc.tm, 'import roundtrip ' + JSON.stringify(fc));
+      ok(n > 0 && fc.n >= lcount && // titles removed over there are not removed here
+        fc.n - lcount <= 1 && fc.c === 1 && fc.r === 4.5 && fc.notes === 'imported' && fc.tm, 'import roundtrip ' + n + ' ' + JSON.stringify(fc));
       // plain array import
       const n2 = await F.page.evaluate(() => Data.importJSON(JSON.stringify(Data.items().slice(0, 3).map(i => Object.assign({}, i, { rating: 1 })))));
       ok(n2 === 3 && (await F.page.evaluate(() => Data.items().slice(0, 3).every(i => i.rating === 1))), 'plain array import');
@@ -507,7 +510,10 @@ const counts = (page) => page.evaluate(() => {
       const need = ['index.html', 'styles.css', 'config.js', 'seed.js', 'data.js', 'ui-kit.js', 'detail.js', 'detail.css', 'stats.js', 'stats.css', 'person.js', 'person.css', 'app.js', 'manifest.webmanifest'];
       const missing = need.filter(f => !shell.includes("'" + f + "'"));
       ok(!missing.length, 'sw precaches every app file ' + (missing.length ? 'missing ' + missing.join(',') : ''));
-      ok(/VERSION = 'reel-v[2-9]\d*'/.test(sw) && /api\.github\.com/.test(sw), 'sw version bumped, GitHub never cached');
+      let stamped = true;
+      try { require('child_process').execFileSync(process.execPath, [path.join(__dirname, '..', 'tools', 'bump-sw.js'), '--check'], { stdio: 'pipe' }); } catch (e) { stamped = false; }
+      ok(stamped, 'sw.js version matches the app files (else: node tools/bump-sw.js)');
+      ok(!/github/.test(sw.slice(sw.indexOf("addEventListener('fetch'")).replace(/\/\/.*/g, '').toLowerCase()), 'GitHub is never cached');
       const idx = fs.readFileSync(path.join(APP_DIR, 'index.html'), 'utf8');
       ok(/<script src="config\.js"><\/script>\s*<script src="data\.js">/.test(idx), 'index.html loads config.js right before data.js');
     }

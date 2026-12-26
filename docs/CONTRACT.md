@@ -52,7 +52,7 @@ Escape every string from APIs/user before putting it in HTML (`UI.esc`). Today =
 - `Data.scores(imdbId)` → Promise<{imdb:'7.9', imdbVotes:'1,234', rt:'91%'|null, mc:'80'|null}|null> via OMDb (`https://www.omdbapi.com/?i=tt..&apikey=`), cached 7 days in localStorage; null without key or on failure.
 - Seed import: on first load ever, creates all `window.SEED` rows as items (ids seed-<index>, match:'none', with title/type/status/rating/watchedOn/addedAt from the row). `Data.runImport()` matches unmatched items against TMDB (uses year + type; concurrency ~4) and fills metadata; emits 'import'. Auto-runs when a TMDB key is present. `Data.importState()`.
 - Sync (GitHub secret gist, file `reel-library.json`): `Data.ghConnect(token)` (find existing gist by file name via GET /gists, else create), `Data.sync()`, auto-sync debounced after changes and on app focus; merge per item by updatedAt (tombstones win if newer). Also syncs tmdbKey/omdbKey/region so a second device only needs the GitHub token. `Data.syncState()` → {status:'off'|'idle'|'busy'|'error', last, error}.
-- Backup: `Data.exportJSON()` → string (no GitHub token), `Data.importJSON(text)` → merge, returns count.
+- Backup: `Data.exportJSON()` → string (no GitHub token). `Data.previewBackup(text)` → {total, missing, changed, removed}. `Data.importJSON(text, mode)`: 'merge' adds what's missing and never removes, 'replace' puts every title in the file back as it was; returns how many titles really changed. `Data.libraryCopy()` before and after + `Data.putLibrary(before, after)` = Undo, leaving alone whatever changed since.
 
 ## window.UI (ui-kit.js, written by app.js owner)
 - `UI.esc(s)`, `UI.toast(msg, {undo})`, `UI.stars(rating)` → '★★★½' text, `UI.posterHTML(item|result, size)` → `<div class="poster">…</div>`, `UI.cardHTML(item|result)`, `UI.fmtDate('YYYY-MM-DD')` → 'Mar 19, 2026', `UI.today()` → 'YYYY-MM-DD', `UI.openSheet(html, {className, onClose})` → panel element, `UI.closeSheet()`.
@@ -79,3 +79,17 @@ Data (data.js):
 - details().cast items include `id`; details() also returns `crew:[{id,name,job}]` (directors, writers, creators, top 6) and `nextEpisode`.
 
 Person (person.js): `Person.open(personId)` renders in the sheet (UI.openSheet, className 'person'): photo, name, born/died, bio (clamped, expand), "You've seen N of their titles" with those first, then filmography grid (UI.cardHTML) with filter Acting/Directing/All and a badge on titles in your library; tapping a title → Detail.open(result). Detail's cast & crew avatars open Person.open(id). Back button returns to the previous sheet (detail and person share one history stack: Detail exposes `Detail.pushHistory/back` or a shared `UI.sheetHistory`).
+
+## Watch history (round 3)
+Changes to `status`, `progress`, `watchedOn` or `rewatches` go through `follow()` in data.js, which keeps the rest consistent. `Data.patch(id, fields, {exact: true})` and `Data.restore(id, snap)` skip it (Undo).
+- `stopped`: a show set aside. Still status 'watching', hidden behind the "Stopped" chip, no alerts.
+- `epLog` {'YYYY-MM' | '?': n}: episodes ticked off. `base`: episodes set in one go with the picker, counted in the year of `startedOn` (null = saved by an older version). `fin` {'YYYY-MM-DD' | '?': n}: episodes only that finish date accounts for (no entry = the whole show, -1 = size not known yet). `Data.epsByYear(it)` adds them up; Stats uses nothing else.
+- `mark`: what the last "Watched" tap replaced. Picking another list the same day takes that watch back. `leftOn`: the day a title left Watched; back the same day = nothing new was seen.
+- `Data.startOver(id)`: rewatch from episode 1, history stays. `Data.tv(it)` → {known, total, aired, done, left, next, upcoming, caughtUp, canFinish}.
+- Rule: once a year is over, its numbers only change when a watch date is edited. `tests/history.js` checks it.
+
+## Sync merge
+Every item has a clock per group of fields (`uAt`, groups in `GROUPS`), so a rating on one device and a note on another both survive. Each watch date has its own (`rwAt`, negative = removed). TMDB data goes by `metaAt`, a changed match by `matchAt`. An unreadable remote file is never overwritten without the user choosing it.
+
+## Releasing
+Run `node tools/bump-sw.js` before committing: it stamps `sw.js` from the app files. Without it installed copies never see the change.

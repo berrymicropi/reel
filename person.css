@@ -24,10 +24,10 @@
 .person .p-ini{font-size:34px;font-weight:800;color:var(--mute);letter-spacing:.02em}
 .person .p-titles{padding-bottom:2px;display:flex;flex-direction:column;align-items:flex-start}
 .person .p-dept{display:inline-flex;padding:2px 8px;margin-bottom:6px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;background:rgba(255,176,46,.15);color:#ffcd73}
-.person h2{margin:0;font-size:clamp(24px,4.5vw,34px);line-height:1.08;letter-spacing:-.02em;font-weight:800;text-wrap:balance;text-shadow:0 2px 18px rgba(0,0,0,.45)}
+.person h2{overflow-wrap:anywhere;margin:0;font-size:clamp(24px,4.5vw,34px);line-height:1.08;letter-spacing:-.02em;font-weight:800;text-wrap:balance;text-shadow:0 2px 18px rgba(0,0,0,.45)}
 .person .p-facts{display:flex;flex-direction:column;gap:1px;margin-top:7px;color:#c4c5cc;font-size:13.5px;line-height:1.4}
 .person .p-facts em{font-style:normal;color:var(--mute)}
-.person .p-place{color:var(--mute);font-size:13px;line-height:1.35;margin-top:2px}
+.person .p-place{overflow-wrap:anywhere;color:var(--mute);font-size:13px;line-height:1.35;margin-top:2px}
 .person .p-links{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px}
 .person .p-link{display:inline-flex;align-items:center;padding:3px;border-radius:7px;background:rgba(22,24,30,.82);border:1px solid var(--line);text-decoration:none;transition:border-color .15s}
 .person .p-link:hover{border-color:#4a4f5c}
@@ -41,6 +41,8 @@
 .person .p-skt.w70{width:70%}
 
 /* body */
+.person .sk-line{height:13px;margin:9px 0}
+.person .sk-line.short{width:60%}
 .person .body{display:flex;flex-direction:column}
 .person .box h3{text-transform:uppercase;font-size:11.5px;letter-spacing:.07em}
 .person .p-bio .p-biotext{font-size:14.5px;line-height:1.6;color:#d6d7dc}
