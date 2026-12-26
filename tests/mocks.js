@@ -272,6 +272,12 @@ function details(e, append) {
   if (e.raw) Object.assign(d, e.raw);
   if (e.rawSubs) for (const k of Object.keys(e.rawSubs)) subs[k] = () => e.rawSubs[k];
   for (const a of append) if (subs[a]) d[a] = subs[a]();
+  // whole seasons: every episode has its length; as on the real thing
+  for (const a of append) {
+    const m = /^season\/(\d+)$/.exec(a), s = m && (d.seasons || []).find(x => x.season_number === +m[1]);
+    const len = (d.last_episode_to_air && d.last_episode_to_air.runtime) || (d.episode_run_time || [])[0];
+    if (s && s.episode_count && len) d[a] = { season_number: s.season_number, episodes: Array.from({ length: s.episode_count }, (_, i) => ({ episode_number: i + 1, runtime: len, air_date: s.air_date })) };
+  }
   return { d, subs };
 }
 

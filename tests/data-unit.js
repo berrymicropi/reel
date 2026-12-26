@@ -147,7 +147,7 @@ const counts = (page) => page.evaluate(() => {
       await waitFor(() => page.evaluate(() => Data.items().every(i => i.detailsAt)), 60000, 'enrich');
       const st = await page.evaluate(() => {
         const l = Data.items();
-        return { tvSeasons: l.filter(i => i.type === 'tv').every(i => i.seasons > 0 && i.epRuntime > 0 && i.seasonEps.length === i.seasons),
+        return { tvSeasons: l.filter(i => i.type === 'tv').every(i => i.seasons > 0 && i.epRuntime === 50 && i.rtFor === i.airedSeasons && i.seasonEps.length === i.seasons),
           mvRuntime: l.filter(i => i.type === 'movie').every(i => i.runtime > 0), imdb: l.every(i => /^tt/.test(i.imdbId)) };
       });
       ok(st.tvSeasons && st.mvRuntime && st.imdb, 'background details filled runtime/seasons/imdbId ' + JSON.stringify(st));

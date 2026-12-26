@@ -37,7 +37,7 @@
   GROUP_KEYS.forEach(function (g) { GROUPS[g].forEach(function (f) { GROUP_OF[f] = g; }); });
   var USER_FIELDS = Object.keys(GROUP_OF);
   var META_FIELDS = ['tmdbId', 'type', 'title', 'year', 'poster', 'backdrop', 'genres', 'runtime', 'epRuntime', 'seasons', 'episodes',
-    'seasonEps', 'overview', 'imdbId', 'match', 'q', 'detailsAt', 'streamIds', 'streamSince', 'nextEp', 'lastEp', 'ended', 'airedSeasons', 'releaseDate'];
+    'seasonEps', 'overview', 'imdbId', 'match', 'q', 'detailsAt', 'streamIds', 'streamSince', 'nextEp', 'lastEp', 'ended', 'airedSeasons', 'releaseDate', 'rtFor'];
   // Everything an Undo must put back after a status / progress / date change.
   var UNDO_FIELDS = GROUPS.watch.concat(['rewatches']);
 
@@ -302,7 +302,7 @@
   function blankItem(id) {
     return {
       id: id, tmdbId: null, type: 'movie', title: '', year: null, poster: null, backdrop: null, genres: [],
-      runtime: null, epRuntime: null, seasons: null, episodes: null, seasonEps: [], overview: '', imdbId: null,
+      runtime: null, epRuntime: null, rtFor: null, seasons: null, episodes: null, seasonEps: [], overview: '', imdbId: null,
       status: 'watchlist', rating: null, notes: '', watchedOn: '', rewatches: [], startedOn: '', progress: null, favorite: false,
       addedAt: now(), updatedAt: now(), metaAt: 0, detailsAt: 0, deleted: false, match: 'none', q: null,
       seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null,
@@ -331,6 +331,7 @@
     o.title = String(o.title == null ? '' : o.title); o.overview = typeof o.overview === 'string' ? o.overview : '';
     o.poster = imgPath(o.poster); o.backdrop = imgPath(o.backdrop);
     ['year', 'runtime', 'epRuntime', 'seasons', 'episodes'].forEach(function (k) { o[k] = posInt(o[k]); });
+    o.rtFor = typeof o.rtFor === 'number' ? o.rtFor : null; // seasons out when epRuntime was measured
     o.airedSeasons = o.airedSeasons === 0 ? 0 : posInt(o.airedSeasons); // 0 = nothing out yet, null = not known
     o.progress = epAt(o.progress);
     o.startedAt = Number(o.startedAt) || 0; o.stopped = !!o.stopped; o.ended = !!o.ended;
@@ -985,11 +986,20 @@
     return m;
   }
   // Apply freshly fetched TMDB details to a library item, with the alert bookkeeping.
+  // TMDB rarely gives a typical episode length any more, only the latest episode's, often a long finale.
+  // So take the average of the real lengths (first 8 seasons), once per show and again when a season is added.
+  var SEASONS = [1, 2, 3, 4, 5, 6, 7, 8].map(function (n) { return ',season/' + n; }).join('');
+  function measure(j, m) {
+    var sum = 0, n = 0, t = today();
+    for (var s = 1; s <= 8; s++) ((j['season/' + s] || {}).episodes || []).forEach(function (e) { if (e.runtime > 0 && (!e.air_date || e.air_date <= t)) { sum += e.runtime; n++; } });
+    if (n) { m.epRuntime = Math.round(sum / n); m.guessedRuntime = false; }
+    m.rtFor = m.airedSeasons || 0;
+  }
   function applyMeta(id, m) {
     var cur = items[id];
     if (!cur) return;
     if (cur.type === 'movie' && !m.runtime && cur.runtime) delete m.runtime;
-    if (cur.type === 'tv' && cur.epRuntime && (!m.epRuntime || m.guessedRuntime)) delete m.epRuntime;
+    if (cur.type === 'tv' && cur.epRuntime && (!m.epRuntime || m.guessedRuntime || (cur.rtFor !== null && !('rtFor' in m)))) delete m.epRuntime;
     delete m.guessedRuntime;
     // seenSeasons: the season count known when the show was imported / marked watched or watching
     if (cur.type === 'tv' && m.airedSeasons && cur.status !== 'watchlist') {
@@ -1023,7 +1033,7 @@
     applyMeta(it.id, metaFromDetails(type, j));
   }
   var enrichRun = limiter(2), enrichQueued = {};
-  function needsEnrich(i) { return !i.deleted && i.tmdbId && !i.detailsAt; }
+  function needsEnrich(i) { return !i.deleted && i.tmdbId && (!i.detailsAt || (i.type === 'tv' && i.rtFor === null)); }
   // Items whose TMDB data can produce alerts: shows you watch(ed) and anything on the watchlist.
   function alertWatched(i) { return !i.deleted && i.tmdbId && (i.status === 'watchlist' || (i.type === 'tv' && i.status !== 'watchlist')); }
   function needsRefresh(i) { return alertWatched(i) && i.detailsAt && now() - i.detailsAt > DAY; }
@@ -1036,12 +1046,13 @@
     entry.p = enrichRun(function () {
       var it = items[id];
       if (!it || !hasTmdb() || !(force ? (!it.deleted && it.tmdbId) : needsEnrich(it))) return;
-      var type = it.type, tid = it.tmdbId;
-      return tmdb('/' + type + '/' + tid, { append_to_response: 'external_ids,watch/providers' + (type === 'movie' ? ',release_dates' : '') }).then(function (j) {
+      var type = it.type, tid = it.tmdbId, ask = type === 'tv' && (it.rtFor === null || it.rtFor !== it.airedSeasons);
+      return tmdb('/' + type + '/' + tid, { append_to_response: 'external_ids,watch/providers' + (type === 'movie' ? ',release_dates' : ask ? SEASONS : '') }).then(function (j) {
         var cur = items[id];
         if (cur && cur.tmdbId === tid && cur.type === type) {
           var m = metaFromDetails(type, j);
           delete m.title; delete m.overview;
+          if (ask) measure(j, m);
           detailsCache.delete(ckOf(type, tid)); // the title page must not show older facts than the library
           applyMeta(id, m);
         }
@@ -1111,7 +1122,7 @@
     var same = it.tmdbId === result.tmdbId && it.type === result.type;
     var m = metaFromResult(result);
     Object.assign(m, { match: 'ok', runtime: null, epRuntime: null, seasons: null, episodes: null, seasonEps: [], imdbId: null, detailsAt: 0,
-      seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null, lastEp: null, ended: false, airedSeasons: null });
+      seenSeasons: null, streamIds: null, streamSince: 0, nextEp: null, lastEp: null, ended: false, airedSeasons: null, rtFor: null });
     if (!same) { m.progress = null; m.epLog = {}; m.fin = {}; m.base = 0; m.mark = null; }
     m.matchAt = Math.max(now(), (it.matchAt || 0) + 1);
     delete importFailed[id]; saveImportMeta();
@@ -1199,7 +1210,7 @@
         type: type, tmdbId: tmdbId, title: j.title || j.name || '', year: yearOf(j.release_date || j.first_air_date),
         tagline: j.tagline || '', overview: j.overview || '', genres: (j.genres || []).map(function (g) { return g.name; }),
         runtime: type === 'movie' ? (j.runtime || null) : null,
-        epRuntime: type === 'tv' ? meta.epRuntime : null,
+        epRuntime: type === 'tv' && !meta.guessedRuntime ? meta.epRuntime : null,
         seasons: type === 'tv' ? (j.number_of_seasons || null) : null,
         episodes: type === 'tv' ? (j.number_of_episodes || null) : null,
         seasonEps: type === 'tv' ? meta.seasonEps : [],

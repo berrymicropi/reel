@@ -570,7 +570,8 @@
       people += crewHTML(d, type);
       if (type === 'tv' && d.network) people += '<div><span>Network</span>' + esc(d.network) + '</div>';
       if (type === 'tv' && d.status) people += '<div><span>Status</span>' + esc(d.status) + '</div>';
-      if (type === 'tv' && d.epRuntime) people += '<div><span>Episodes</span>~' + esc(fmtRuntime(d.epRuntime)) + ' each</div>';
+      var lib = live(), er = (lib && lib.rtFor !== null && lib.epRuntime) || d.epRuntime;
+      if (type === 'tv' && er) people += '<div><span>Episodes</span>~' + esc(fmtRuntime(er)) + ' each</div>';
     }
     if (ov || tag || people || loading) {
       html += '<section class="box d-about"><h3>About</h3>' +

@@ -1,7 +1,7 @@
 /* Reel service worker.
    The app's own files are served from one complete, versioned set: an update replaces all of them or none.
    VERSION must change with every release, or installed copies never see it: run `node tools/bump-sw.js` before committing. */
-const VERSION = 'reel-f554cd1d75';
+const VERSION = 'reel-d2345fe78d';
 const SHELL_CACHE = VERSION + '-shell';
 // Posters and API answers outlive updates.
 const IMG_CACHE = 'reel-img';
@@ -52,7 +52,7 @@ async function trim(cache, max) {
   await Promise.all(keys.slice(0, Math.max(0, keys.length - max)).map((k) => cache.delete(k)));
 }
 function save(event, cache, req, res, max) {
-  if (cache && res.ok) event.waitUntil(cache.put(req, res.clone()).then(() => trim(cache, max)).catch(() => {}));
+  if (cache && res.ok && !/season%2F/i.test(req.url || req)) event.waitUntil(cache.put(req, res.clone()).then(() => trim(cache, max)).catch(() => {}));
 }
 const open = (name) => caches.open(name).catch(() => null);
 
@@ -73,6 +73,7 @@ async function image(event, req) {
   return res;
 }
 
+// (Answers with whole seasons in them are large and needed only once: not kept.)
 async function api(event, req) {
   const cache = await open(API_CACHE);
   const net = fetch(req).then((res) => { save(event, cache, req, res, API_MAX); return res; });
